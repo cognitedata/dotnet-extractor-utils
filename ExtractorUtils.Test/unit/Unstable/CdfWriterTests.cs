@@ -220,6 +220,10 @@ cdf-writer:
         [MemberData(nameof(InvalidConfigs))]
         public void TestValidateInvalid(Action<CdfWriterConfig> change, string expected)
         {
+            if (change == null)
+            {
+                throw new ArgumentNullException(nameof(change));
+            }
             var config = Valid();
             Assert.Null(CdfWriterConfig.Validate(config));
             change(config);
