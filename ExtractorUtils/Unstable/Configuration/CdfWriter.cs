@@ -68,6 +68,18 @@ namespace Cognite.Extractor.Utils.Unstable.Configuration
                     return $"{mappingPath}.external-id '{mapping.ExternalId}' is not unique";
             }
 
+            // Build a map of mapping external IDs to their resources for uniqueness checks.
+            var mappingResources = new Dictionary<string, HashSet<string>>();
+            foreach (var mapping in config.Mappings)
+            {
+                if (mapping.Resources != null)
+                {
+                    mappingResources[mapping.ExternalId!] = new HashSet<string>(mapping.Resources.Keys);
+                }
+            }
+
+            // Check that no two bindings cover the same (taskId, resource) pair.
+            var seenBindingKeys = new HashSet<string>();
             int bindingIdx = 0;
             foreach (var binding in config.Bindings)
             {
@@ -81,6 +93,22 @@ namespace Cognite.Extractor.Utils.Unstable.Configuration
                     return $"Missing required field {bindingPath}.task-ids";
                 if (binding.TaskIds.Any(string.IsNullOrWhiteSpace))
                     return $"{bindingPath}.task-ids contains an empty value";
+
+                // Check binding key uniqueness: (taskId, resource) pairs must not overlap across bindings.
+                if (mappingResources.TryGetValue(binding.MappingId!, out var resources))
+                {
+                    foreach (var taskId in binding.TaskIds)
+                    {
+                        foreach (var resource in resources)
+                        {
+                            var key = $"{taskId}:{resource}";
+                            if (!seenBindingKeys.Add(key))
+                            {
+                                return $"{bindingPath} with task-id '{taskId}' and resource '{resource}' conflicts with an earlier binding";
+                            }
+                        }
+                    }
+                }
             }
 
             return null;
