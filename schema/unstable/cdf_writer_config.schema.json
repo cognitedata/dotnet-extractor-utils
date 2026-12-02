@@ -2,7 +2,7 @@
     "$id": "cdf_writer_config.schema.json",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "description": "Configuration for the CDF writer (CdfWriterConfig), placed at the root of the extractor config as `cdf-writer`. When present, the extractor registers its tasks, emitted views, mappings and bindings with the CDF writer at startup, and writes go through the CDF writer instead of directly to CDF.",
+    "description": "Configuration for the CDF writer (CdfWriterConfig), placed at the root of the extractor config as `cdf-writer`. When present, the extractor registers its merge mode, mappings and bindings with the CDF writer at startup, and writes go through the CDF writer instead of directly to CDF.",
     "unevaluatedProperties": false,
     "required": ["mappings", "bindings"],
     "properties": {
@@ -23,20 +23,25 @@
         "bindings": {
             "type": "array",
             "minItems": 1,
-            "description": "Bindings attaching integration tasks to mappings. Every (task, resource) pair the extractor declares must be covered by exactly one binding.",
+            "description": "Bindings attaching a registry task group, or a single registry task, to mappings. Every (task, resource) pair must be covered by exactly one binding.",
             "items": {
                 "type": "object",
                 "unevaluatedProperties": false,
-                "required": ["task-ids", "mapping-id"],
+                "required": ["mapping-id"],
+                "oneOf": [
+                    { "required": ["task-group-id"] },
+                    { "required": ["task-id"] }
+                ],
                 "properties": {
-                    "task-ids": {
-                        "type": "array",
-                        "minItems": 1,
-                        "description": "Integration task names, verbatim. No wildcards.",
-                        "items": {
-                            "type": "string",
-                            "minLength": 1
-                        }
+                    "task-group-id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "ID of a task group in the online registry. The group is bound as a whole, so its tasks cannot be bound separately to other mappings. Mutually exclusive with `task-id`."
+                    },
+                    "task-id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of a task in the online registry, verbatim. No wildcards. Mutually exclusive with `task-group-id`."
                     },
                     "mapping-id": {
                         "type": "string",

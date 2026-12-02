@@ -17,7 +17,7 @@ namespace Cognite.Extractor.Utils.Unstable
     public static class CdfWriterExtensions
     {
         /// <summary>
-        /// Register the extractor's tasks, emitted views and the <c>cdf-writer</c> config with the CDF writer,
+        /// Register the extractor's identity and the <c>cdf-writer</c> config with the CDF writer,
         /// replacing the live CDF writer config for the integration. Config should be validated with
         /// <see cref="CdfWriterConfig.Validate"/> before calling this.
         /// </summary>
@@ -25,7 +25,6 @@ namespace Cognite.Extractor.Utils.Unstable
         /// <param name="integrationId">External ID of the integration</param>
         /// <param name="extractorId">Extractor type and version</param>
         /// <param name="config">The <c>cdf-writer</c> config</param>
-        /// <param name="declaration">Tasks and emitted views declared by the extractor</param>
         /// <param name="token">Cancellation token</param>
         /// <returns>The config revision stored by the CDF writer</returns>
         /// <exception cref="ConfigurationException">If CDF rejects the config. Retrying with the same config will not help.</exception>
@@ -35,18 +34,16 @@ namespace Cognite.Extractor.Utils.Unstable
             string integrationId,
             ExtractorId extractorId,
             CdfWriterConfig config,
-            CdfWriterDeclaration declaration,
             CancellationToken token)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             if (extractorId == null) throw new ArgumentNullException(nameof(extractorId));
             if (config == null) throw new ArgumentNullException(nameof(config));
-            if (declaration == null) throw new ArgumentNullException(nameof(declaration));
             if (string.IsNullOrWhiteSpace(integrationId)) throw new ArgumentException("Integration id is required", nameof(integrationId));
             if (string.IsNullOrWhiteSpace(extractorId.ExternalId)) throw new ArgumentException("Extractor type is required", nameof(extractorId));
             if (string.IsNullOrWhiteSpace(extractorId.Version)) throw new ArgumentException("Extractor version is required", nameof(extractorId));
 
-            var request = BuildSetupRequest(config, declaration, integrationId, extractorId);
+            var request = BuildSetupRequest(config, integrationId, extractorId);
             try
             {
                 return await destination.CogniteClient.Alpha.CdfWriter.SetupAsync(request, token).ConfigureAwait(false);
@@ -65,37 +62,38 @@ namespace Cognite.Extractor.Utils.Unstable
         /// Build the request sent to the CDF writer setup endpoint. Mappings and bindings are sent as configured.
         /// </summary>
         /// <param name="config">The <c>cdf-writer</c> config</param>
-        /// <param name="declaration">Tasks and emitted views declared by the extractor</param>
         /// <param name="integrationId">External ID of the integration</param>
         /// <param name="extractorId">Extractor type and version</param>
         /// <returns>Request</returns>
         public static CdfWriterSetupRequest BuildSetupRequest(
             CdfWriterConfig config,
-            CdfWriterDeclaration declaration,
             string integrationId,
             ExtractorId extractorId)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
-            if (declaration == null) throw new ArgumentNullException(nameof(declaration));
             if (extractorId == null) throw new ArgumentNullException(nameof(extractorId));
 
-            var emittedViews = declaration.EmittedViews.Count > 0
-                ? new Dictionary<string, CdfWriterViewReference>(declaration.EmittedViews)
-                : null;
-
-            return new CdfWriterSetupRequest(emittedViews)
+            return new CdfWriterSetupRequest()
             {
                 IntegrationId = integrationId,
                 ExtractorType = extractorId.ExternalId,
                 ExtractorVersion = extractorId.Version,
                 Merge = config.Merge,
-                Tasks = declaration.Tasks.ToList(),
                 Mappings = (config.Mappings ?? Enumerable.Empty<CdfWriterMappingConfig>()).Select(ToMapping).ToList(),
-                Bindings = (config.Bindings ?? Enumerable.Empty<CdfWriterBindingConfig>()).Select(b => new CdfWriterBinding
-                {
-                    TaskIds = b.TaskIds?.ToList(),
-                    MappingId = b.MappingId,
-                }).ToList(),
+                Bindings = (config.Bindings ?? Enumerable.Empty<CdfWriterBindingConfig>()).Select(ToBinding).ToList(),
+            };
+        }
+
+        /// <summary>
+        /// A binding is sent for either its task group or its single task.
+        /// </summary>
+        private static CdfWriterBinding ToBinding(CdfWriterBindingConfig binding)
+        {
+            return new CdfWriterBinding
+            {
+                TaskGroupId = binding.TaskGroupId,
+                TaskId = binding.TaskId,
+                MappingId = binding.MappingId,
             };
         }
 

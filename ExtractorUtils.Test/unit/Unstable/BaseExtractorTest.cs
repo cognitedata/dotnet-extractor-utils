@@ -30,7 +30,6 @@ namespace ExtractorUtils.Test.Unit.Unstable
     {
         public Action<ExtractorTaskScheduler> InitAction { get; set; }
         public Action<DummyExtractor> InitActionsAction { get; set; }
-        public CdfWriterDeclaration CdfWriterDeclaration { get; set; }
         public IIntegrationSink Sink { get; }
 
         public DummyExtractor(
@@ -73,8 +72,6 @@ namespace ExtractorUtils.Test.Unit.Unstable
             InitActionsAction?.Invoke(this);
             return Task.CompletedTask;
         }
-
-        protected override CdfWriterDeclaration GetCdfWriterDeclaration() => CdfWriterDeclaration;
 
         protected override ExtractorId GetExtractorVersion()
         {
@@ -126,7 +123,7 @@ namespace ExtractorUtils.Test.Unit.Unstable
             },
             Bindings = new List<CdfWriterBindingConfig>
             {
-                new CdfWriterBindingConfig { MappingId = "m1", TaskIds = new List<string> { "task" } },
+                new CdfWriterBindingConfig { MappingId = "m1", TaskGroupId = "group" },
             },
         };
 
@@ -150,13 +147,13 @@ namespace ExtractorUtils.Test.Unit.Unstable
         }
 
         [Fact]
-        public async Task TestCdfWriterRequiresExtractorSupport()
+        public async Task TestCdfWriterRequiresDestination()
         {
-            // Valid config, but the extractor declares no tasks or views.
+            // Valid config, but no CDF destination to register it with.
             var (ext, _) = CreateExtractor(cdfWriterConfig: ValidCdfWriterConfig());
 
             var ex = await Assert.ThrowsAsync<ConfigurationException>(() => ext.Init(CancellationToken.None));
-            Assert.Contains("does not support the CDF writer", ex.Message);
+            Assert.Contains("requires a CDF destination", ex.Message);
         }
 
         [Fact]

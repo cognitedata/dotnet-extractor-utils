@@ -6,8 +6,8 @@ using CogniteSdk.Alpha;
 namespace Cognite.Extractor.Utils.Unstable.Configuration
 {
     /// <summary>
-    /// The root <c>cdf-writer</c> config section. When present, the extractor registers its tasks,
-    /// emitted views, merge mode, mappings and bindings with the CDF writer at startup, and writes
+    /// The root <c>cdf-writer</c> config section. When present, the extractor registers its merge mode,
+    /// mappings and bindings with the CDF writer at startup, and writes
     /// go through the CDF writer instead of directly to CDF. There is no automatic fallback.
     ///
     /// Extractors add a <c>CdfWriter</c> property of this type to their root config.
@@ -68,17 +68,11 @@ namespace Cognite.Extractor.Utils.Unstable.Configuration
                     return $"{mappingPath}.external-id '{mapping.ExternalId}' is not unique";
             }
 
-            // Build a map of mapping external IDs to their resources for uniqueness checks.
-            var mappingResources = new Dictionary<string, HashSet<string>>();
-            foreach (var mapping in config.Mappings)
-            {
-                if (mapping.Resources != null)
-                {
-                    mappingResources[mapping.ExternalId!] = new HashSet<string>(mapping.Resources.Keys);
-                }
-            }
+            // Map from mapping external ID to the resources it declares, for the overlap checks below.
+            var mappingResources = config.Mappings.ToDictionary(m => m.ExternalId!, m => m.Resources!.Keys.ToList());
 
-            // Check that no two bindings cover the same (taskId, resource) pair.
+            // No two bindings may cover the same (task or group, resource) pair. Whether a group contains a task
+            // that is also bound on its own is only known to the registry, so the server checks that at /setup.
             var seenBindingKeys = new HashSet<string>();
             int bindingIdx = 0;
             foreach (var binding in config.Bindings)
@@ -89,24 +83,23 @@ namespace Cognite.Extractor.Utils.Unstable.Configuration
                     return $"Missing required field {bindingPath}.mapping-id";
                 if (!mappingIds.Contains(binding.MappingId!))
                     return $"{bindingPath}.mapping-id '{binding.MappingId}' does not reference an existing mapping";
-                if (binding.TaskIds == null || binding.TaskIds.Count == 0)
-                    return $"Missing required field {bindingPath}.task-ids";
-                if (binding.TaskIds.Any(string.IsNullOrWhiteSpace))
-                    return $"{bindingPath}.task-ids contains an empty value";
 
-                // Check binding key uniqueness: (taskId, resource) pairs must not overlap across bindings.
-                if (mappingResources.TryGetValue(binding.MappingId!, out var resources))
+                bool hasGroup = binding.TaskGroupId != null;
+                bool hasTask = binding.TaskId != null;
+                if (hasGroup == hasTask)
+                    return $"{bindingPath} must set exactly one of task-group-id and task-id";
+                if (hasGroup && string.IsNullOrWhiteSpace(binding.TaskGroupId))
+                    return $"{bindingPath}.task-group-id must not be empty";
+                if (hasTask && string.IsNullOrWhiteSpace(binding.TaskId))
+                    return $"{bindingPath}.task-id must not be empty";
+
+                var target = hasGroup ? $"group:{binding.TaskGroupId}" : $"task:{binding.TaskId}";
+                foreach (var resource in mappingResources[binding.MappingId!])
                 {
-                    foreach (var taskId in binding.TaskIds)
+                    if (!seenBindingKeys.Add($"{target}\n{resource}"))
                     {
-                        foreach (var resource in resources)
-                        {
-                            var key = $"{taskId}:{resource}";
-                            if (!seenBindingKeys.Add(key))
-                            {
-                                return $"{bindingPath} with task-id '{taskId}' and resource '{resource}' conflicts with an earlier binding";
-                            }
-                        }
+                        return $"{bindingPath} binds {target.Replace(':', ' ')} for resource '{resource}', "
+                            + "which is already covered by an earlier binding";
                     }
                 }
             }
@@ -273,37 +266,25 @@ namespace Cognite.Extractor.Utils.Unstable.Configuration
     }
 
     /// <summary>
-    /// A binding attaching integration tasks to a mapping. The binding covers every resource the mapping declares.
+    /// A binding attaching either a registry task group or a single registry task to a mapping. The binding covers
+    /// every resource the mapping declares. Set exactly one of <see cref="TaskGroupId"/> and <see cref="TaskId"/>.
     /// </summary>
     public class CdfWriterBindingConfig
     {
         /// <summary>
-        /// Integration task names, verbatim. Required, no wildcards.
+        /// ID of a task group in the online registry. The group is bound as a whole, so its tasks cannot be
+        /// bound separately to other mappings.
         /// </summary>
-        public List<string>? TaskIds { get; set; }
+        public string? TaskGroupId { get; set; }
+
+        /// <summary>
+        /// Name of a task in the online registry, verbatim, no wildcards.
+        /// </summary>
+        public string? TaskId { get; set; }
 
         /// <summary>
         /// External ID of the mapping this binding references.
         /// </summary>
         public string? MappingId { get; set; }
-    }
-
-    /// <summary>
-    /// What the extractor emits, declared by the extractor's code rather than its config.
-    /// Sent to the CDF writer together with <see cref="CdfWriterConfig"/>.
-    /// </summary>
-    public class CdfWriterDeclaration
-    {
-        /// <summary>
-        /// Integration tasks that write through the CDF writer, with the resources each one emits
-        /// under the active configuration. Task names must match the names reported to the integration.
-        /// </summary>
-        public IList<CdfWriterTaskDeclaration> Tasks { get; } = new List<CdfWriterTaskDeclaration>();
-
-        /// <summary>
-        /// Map from emitted resource to the view its upsert items are shaped for.
-        /// Every resource that upserts must have an entry.
-        /// </summary>
-        public IDictionary<string, CdfWriterViewReference> EmittedViews { get; } = new Dictionary<string, CdfWriterViewReference>();
     }
 }

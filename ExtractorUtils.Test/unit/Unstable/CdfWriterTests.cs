@@ -78,8 +78,12 @@ cdf-writer:
           parameters:
             default: sp-norway
   bindings:
-    - task-ids: [""Browse OPC-UA Node Hierarchy"", ""Stream data to CDF""]
+    - task-group-id: timeseries-write-path
       mapping-id: fba8cb22-e44a-4ee1-9282-57ce84f23d7c
+    - task-id: ""Browse OPC-UA Node Hierarchy""
+      mapping-id: 7e3b9a52-1c4d-4f8a-9b6e-0d2c5f8a1e93
+    - task-id: ""Stream data to CDF""
+      mapping-id: 7e3b9a52-1c4d-4f8a-9b6e-0d2c5f8a1e93
 ";
 
         private static readonly ExtractorId extractorId = new ExtractorId
@@ -87,34 +91,6 @@ cdf-writer:
             ExternalId = "cognite-opcua",
             Version = "1.0.0",
         };
-
-        private static CdfWriterDeclaration Declaration()
-        {
-            var declaration = new CdfWriterDeclaration();
-            declaration.Tasks.Add(new CdfWriterTaskDeclaration
-            {
-                Name = "Browse OPC-UA Node Hierarchy",
-                Resources = new[] { "CogniteTimeseries", "CogniteSourceSystem" },
-            });
-            declaration.Tasks.Add(new CdfWriterTaskDeclaration
-            {
-                Name = "Stream data to CDF",
-                Resources = new[] { "CogniteTimeseries", "CogniteSourceSystem" },
-            });
-            declaration.EmittedViews["CogniteTimeseries"] = new CdfWriterViewReference
-            {
-                Space = "cdf_extraction_extensions",
-                ExternalId = "CogniteExtractorTimeSeries",
-                Version = "v1",
-            };
-            declaration.EmittedViews["CogniteSourceSystem"] = new CdfWriterViewReference
-            {
-                Space = "cdf_cdm",
-                ExternalId = "CogniteSourceSystem",
-                Version = "v1",
-            };
-            return declaration;
-        }
 
         private static CdfWriterConfig Parse(string yaml = Yaml)
             => ConfigurationUtils.ReadString<RootConfig>(yaml).CdfWriter!;
@@ -126,7 +102,7 @@ cdf-writer:
             Assert.Null(CdfWriterConfig.Validate(config));
             Assert.Equal("preserve", config.Merge);
             Assert.Equal(2, config.Mappings!.Count);
-            Assert.Single(config.Bindings!);
+            Assert.Equal(3, config.Bindings!.Count);
 
             var mapping = config.Mappings[0];
             Assert.Equal("spaceRouting", mapping.Kind);
@@ -149,7 +125,12 @@ cdf-writer:
             Assert.Equal("beta", config.Mappings[1].ApiVersion);
             Assert.Equal(new[] { "extractedData", "site" }, config.Mappings[1].Resources!["CogniteTimeseries"].Parameters!.Property);
 
-            Assert.Equal(new[] { "Browse OPC-UA Node Hierarchy", "Stream data to CDF" }, config.Bindings![0].TaskIds);
+            Assert.Equal("timeseries-write-path", config.Bindings[0].TaskGroupId);
+            Assert.Null(config.Bindings[0].TaskId);
+            Assert.Null(config.Bindings[1].TaskGroupId);
+            Assert.Equal("Browse OPC-UA Node Hierarchy", config.Bindings[1].TaskId);
+            Assert.Null(config.Bindings[2].TaskGroupId);
+            Assert.Equal("Stream data to CDF", config.Bindings[2].TaskId);
 
             Assert.Null(ConfigurationUtils.ReadString<RootConfig>("{}").CdfWriter);
         }
@@ -179,7 +160,7 @@ cdf-writer:
             },
             Bindings = new List<CdfWriterBindingConfig>
             {
-                new CdfWriterBindingConfig { MappingId = "m1", TaskIds = new List<string> { "task" } },
+                new CdfWriterBindingConfig { MappingId = "m1", TaskGroupId = "group" },
             },
         };
 
@@ -210,8 +191,16 @@ cdf-writer:
                 (c => c.Mappings![0].Resources!["CogniteTimeseries"].Parameters!.Rules!.Add(new SpaceRoutingRuleConfig { Pattern = "a.*", Space = "x" }),
                     "rules[1].pattern 'a.*' is not unique"),
                 (c => c.Bindings![0].MappingId = "m2", "does not reference an existing mapping"),
-                (c => c.Bindings![0].TaskIds = null, "cdf-writer.bindings[0].task-ids"),
-                (c => c.Bindings![0].TaskIds = new List<string> { "" }, "task-ids contains an empty value"),
+                (c => c.Bindings![0].TaskGroupId = null, "exactly one of task-group-id and task-id"),
+                (c => c.Bindings![0].TaskId = "task", "exactly one of task-group-id and task-id"),
+                (c => c.Bindings![0].TaskGroupId = " ", "bindings[0].task-group-id must not be empty"),
+                (c => { c.Bindings![0].TaskGroupId = null; c.Bindings[0].TaskId = " "; }, "bindings[0].task-id must not be empty"),
+                (c => c.Bindings!.Add(new CdfWriterBindingConfig { MappingId = "m1", TaskGroupId = "group" }), "binds group group for resource 'CogniteTimeseries'"),
+                (c => c.Bindings!.AddRange(new[]
+                {
+                    new CdfWriterBindingConfig { MappingId = "m1", TaskId = "b" },
+                    new CdfWriterBindingConfig { MappingId = "m1", TaskId = "b" },
+                }), "binds task b for resource 'CogniteTimeseries'"),
             };
             return cases.Select(c => new object[] { c.change, c.error });
         }
@@ -241,14 +230,12 @@ cdf-writer:
         [Fact]
         public void TestBuildSetupRequest()
         {
-            var request = CdfWriterExtensions.BuildSetupRequest(Parse(), Declaration(), "my-integration", extractorId);
+            var request = CdfWriterExtensions.BuildSetupRequest(Parse(), "my-integration", extractorId);
 
             Assert.Equal("my-integration", request.IntegrationId);
             Assert.Equal("cognite-opcua", request.ExtractorType);
             Assert.Equal("1.0.0", request.ExtractorVersion);
             Assert.Equal("preserve", request.Merge);
-            Assert.Equal(2, request.Tasks!.Count());
-            Assert.Equal("CogniteExtractorTimeSeries", request.EmittedViews!["CogniteTimeseries"].ExternalId);
 
             var mappings = request.Mappings!.ToList();
             Assert.Equal(2, mappings.Count);
@@ -258,9 +245,19 @@ cdf-writer:
             Assert.False(ts.AutoCreateDirectRelations);
             Assert.Equal("beta", mappings[1].ApiVersion);
 
-            var binding = Assert.Single(request.Bindings!);
-            Assert.Equal("fba8cb22-e44a-4ee1-9282-57ce84f23d7c", binding.MappingId);
-            Assert.Equal(2, binding.TaskIds!.Count());
+            // One binding for the group, then one per task.
+            var bindings = request.Bindings!.ToList();
+            Assert.Equal(3, bindings.Count);
+            Assert.Equal("timeseries-write-path", bindings[0].TaskGroupId);
+            Assert.Null(bindings[0].TaskId);
+            Assert.Equal("fba8cb22-e44a-4ee1-9282-57ce84f23d7c", bindings[0].MappingId);
+            Assert.Equal("Browse OPC-UA Node Hierarchy", bindings[1].TaskId);
+            Assert.Equal("Stream data to CDF", bindings[2].TaskId);
+            Assert.All(bindings.Skip(1), b =>
+            {
+                Assert.Null(b.TaskGroupId);
+                Assert.Equal("7e3b9a52-1c4d-4f8a-9b6e-0d2c5f8a1e93", b.MappingId);
+            });
         }
 
         private sealed class SetupServer
@@ -337,7 +334,7 @@ cdf-writer:
             var (provider, destination, server) = GetDestination();
             using var p = provider;
 
-            var result = await destination.SetupCdfWriter("my-integration", extractorId, Parse(), Declaration(), CancellationToken.None);
+            var result = await destination.SetupCdfWriter("my-integration", extractorId, Parse(), CancellationToken.None);
 
             Assert.Equal(3, result.Version);
             Assert.Equal(1, server.Calls);
@@ -348,14 +345,6 @@ cdf-writer:
                 ""extractorType"": ""cognite-opcua"",
                 ""extractorVersion"": ""1.0.0"",
                 ""merge"": ""preserve"",
-                ""tasks"": [
-                    { ""name"": ""Browse OPC-UA Node Hierarchy"", ""resources"": [""CogniteTimeseries"", ""CogniteSourceSystem""] },
-                    { ""name"": ""Stream data to CDF"", ""resources"": [""CogniteTimeseries"", ""CogniteSourceSystem""] }
-                ],
-                ""emittedViews"": {
-                    ""CogniteTimeseries"": { ""space"": ""cdf_extraction_extensions"", ""externalId"": ""CogniteExtractorTimeSeries"", ""version"": ""v1"" },
-                    ""CogniteSourceSystem"": { ""space"": ""cdf_cdm"", ""externalId"": ""CogniteSourceSystem"", ""version"": ""v1"" }
-                },
                 ""mappings"": [
                     {
                         ""externalId"": ""fba8cb22-e44a-4ee1-9282-57ce84f23d7c"",
@@ -396,7 +385,9 @@ cdf-writer:
                     }
                 ],
                 ""bindings"": [
-                    { ""taskIds"": [""Browse OPC-UA Node Hierarchy"", ""Stream data to CDF""], ""mappingId"": ""fba8cb22-e44a-4ee1-9282-57ce84f23d7c"" }
+                    { ""taskGroupId"": ""timeseries-write-path"", ""mappingId"": ""fba8cb22-e44a-4ee1-9282-57ce84f23d7c"" },
+                    { ""taskId"": ""Browse OPC-UA Node Hierarchy"", ""mappingId"": ""7e3b9a52-1c4d-4f8a-9b6e-0d2c5f8a1e93"" },
+                    { ""taskId"": ""Stream data to CDF"", ""mappingId"": ""7e3b9a52-1c4d-4f8a-9b6e-0d2c5f8a1e93"" }
                 ]
             }");
             Assert.True(JsonNode.DeepEquals(expected, body), body.ToJsonString());
@@ -416,7 +407,7 @@ cdf-writer:
             server.Status = status;
 
             var exc = await Assert.ThrowsAsync(expected, () =>
-                destination.SetupCdfWriter("my-integration", extractorId, Valid(), Declaration(), CancellationToken.None));
+                destination.SetupCdfWriter("my-integration", extractorId, Valid(), CancellationToken.None));
             Assert.Contains("cdf-writer", exc.Message, StringComparison.Ordinal);
             Assert.Contains("test failure", exc.Message, StringComparison.Ordinal);
         }
@@ -428,13 +419,11 @@ cdf-writer:
             using var p = provider;
 
             await Assert.ThrowsAsync<ArgumentException>(() =>
-                destination.SetupCdfWriter("", extractorId, Valid(), Declaration(), CancellationToken.None));
+                destination.SetupCdfWriter("", extractorId, Valid(), CancellationToken.None));
             await Assert.ThrowsAsync<ArgumentException>(() =>
-                destination.SetupCdfWriter("i", new ExtractorId { ExternalId = "x" }, Valid(), Declaration(), CancellationToken.None));
+                destination.SetupCdfWriter("i", new ExtractorId { ExternalId = "x" }, Valid(), CancellationToken.None));
             await Assert.ThrowsAsync<ArgumentNullException>(() =>
-                destination.SetupCdfWriter("i", extractorId, null!, Declaration(), CancellationToken.None));
-            await Assert.ThrowsAsync<ArgumentNullException>(() =>
-                destination.SetupCdfWriter("i", extractorId, Valid(), null!, CancellationToken.None));
+                destination.SetupCdfWriter("i", extractorId, null!, CancellationToken.None));
             Assert.Equal(0, server.Calls);
         }
     }
