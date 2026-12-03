@@ -126,12 +126,14 @@ namespace Cognite.Extractor.Utils.Unstable
         }
 
         /// <summary>
-        /// Whether a status code indicates that the request itself was rejected, as opposed
-        /// to a transient server or rate limiting error.
+        /// Whether a status code indicates that CDF rejected the config itself, as opposed to
+        /// authentication, authorization, availability, or transient server and rate limiting errors.
         /// </summary>
         private static bool IsPermanentFailure(int status)
         {
-            return status >= 400 && status < 500 && status != 408 && status != 429;
+            // Only statuses meaning "the payload is invalid". 401, 403 and 404 are credential, ACL or
+            // availability problems that are not fixed by changing the cdf-writer config.
+            return status == 400 || status == 422;
         }
     }
 }

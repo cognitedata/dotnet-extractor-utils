@@ -395,7 +395,9 @@ cdf-writer:
 
         [Theory]
         [InlineData(HttpStatusCode.BadRequest, typeof(ConfigurationException))]
-        [InlineData(HttpStatusCode.Forbidden, typeof(ConfigurationException))]
+        [InlineData(HttpStatusCode.Unauthorized, typeof(CogniteUtilsException))]
+        [InlineData(HttpStatusCode.Forbidden, typeof(CogniteUtilsException))]
+        [InlineData(HttpStatusCode.NotFound, typeof(CogniteUtilsException))]
         [InlineData(HttpStatusCode.UnprocessableEntity, typeof(ConfigurationException))]
         [InlineData(HttpStatusCode.RequestTimeout, typeof(CogniteUtilsException))]
         [InlineData(HttpStatusCode.TooManyRequests, typeof(CogniteUtilsException))]
