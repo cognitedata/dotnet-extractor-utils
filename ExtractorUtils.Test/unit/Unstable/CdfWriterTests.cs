@@ -266,6 +266,7 @@ cdf-writer:
             public string? LastUrl { get; private set; }
             public string? LastBody { get; private set; }
             public int Calls { get; private set; }
+            public string? Body { get; set; }
 
             public async Task<HttpResponseMessage> Send(HttpRequestMessage message, CancellationToken token)
             {
@@ -285,7 +286,7 @@ cdf-writer:
                 {
                     StatusCode = Status,
                     Content = new StringContent(Status == HttpStatusCode.OK
-                        ? "{\"integrationId\":\"my-integration\",\"version\":3}"
+                        ? Body ?? "{\"integrationId\":\"my-integration\",\"version\":3}"
                         : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}",
                         System.Text.Encoding.UTF8, "application/json"),
                 };
@@ -391,6 +392,107 @@ cdf-writer:
                 ]
             }");
             Assert.True(JsonNode.DeepEquals(expected, body), body.ToJsonString());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayload()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = @"{
+                ""data"": [{
+                    ""taskId"": ""Stream data to CDF"",
+                    ""resources"": {
+                        ""CogniteTimeseries"": {
+                            ""datapoints"": { ""mappingId"": ""m1"", ""status"": 200 },
+                            ""upsert"": { ""mappingId"": ""m1"", ""status"": 409, ""body"": { ""error"": ""conflict"" } },
+                            ""delete"": { ""mappingId"": ""m1"" }
+                        }
+                    }
+                }]
+            }";
+
+            var task = new CdfWriterTaskData { TaskId = "Stream data to CDF" };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Datapoints = new[]
+                {
+                    new CdfWriterDatapointsItem
+                    {
+                        ExternalId = "ts1",
+                        Type = "numeric",
+                        Datapoints = new[] { new CdfWriterDatapoint { Timestamp = 1000, Value = MultiValue.Create(1.5) } },
+                    }
+                },
+            });
+            var response = await destination.PushCdfWriterPayload("my-integration", new[] { task }, CancellationToken.None);
+
+            Assert.Equal(1, server.Calls);
+            Assert.EndsWith("/cdfwriter/payload", server.LastUrl, StringComparison.Ordinal);
+            var body = JsonNode.Parse(server.LastBody!)!;
+            Assert.Equal("my-integration", body["integrationId"]!.GetValue<string>());
+            Assert.Equal("Stream data to CDF", body["data"]![0]!["taskId"]!.GetValue<string>());
+            Assert.Equal("ts1", body["data"]![0]!["resources"]!["CogniteTimeseries"]!["datapoints"]![0]!["externalId"]!.GetValue<string>());
+
+            // Only the operation that reported a failing status is a failure.
+            var failure = Assert.Single(response.GetFailures());
+            Assert.Equal("Stream data to CDF", failure.TaskId);
+            Assert.Equal("CogniteTimeseries", failure.Resource);
+            Assert.Equal("upsert", failure.Operation);
+            Assert.Equal(409, failure.Result.Status);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRejected()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Status = HttpStatusCode.UnprocessableEntity;
+
+            await Assert.ThrowsAsync<ResponseException>(() =>
+                destination.PushCdfWriterPayload("my-integration", new[] { TaskWithDelete("t") }, CancellationToken.None));
+        }
+
+        private static CdfWriterTaskData TaskWithDelete(string? taskId, bool emptyDelete = false)
+        {
+            var task = new CdfWriterTaskData { TaskId = taskId };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Delete = emptyDelete ? new List<CdfWriterDeleteItem>() : new[] { new CdfWriterDeleteItem { ExternalId = "ts" } },
+            });
+            return task;
+        }
+
+        public static IEnumerable<object[]> InvalidPayloads()
+        {
+            yield return new object[] { new List<CdfWriterTaskData>(), "At least one task" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWithDelete(null) }, "must have a task id" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWithDelete(" ") }, "must have a task id" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWithDelete("a"), TaskWithDelete("a") }, "used more than once" };
+            yield return new object[] { new List<CdfWriterTaskData> { new CdfWriterTaskData { TaskId = "a" } }, "has no resources" };
+            yield return new object[]
+            {
+                new List<CdfWriterTaskData> { new CdfWriterTaskData(new Dictionary<string, CdfWriterResourceOperations>
+                {
+                    ["CogniteTimeseries"] = new CdfWriterResourceOperations()
+                }) { TaskId = "a" } },
+                "has no operations"
+            };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWithDelete("a", emptyDelete: true) }, "has an empty operation" };
+        }
+
+        [Theory]
+        [MemberData(nameof(InvalidPayloads))]
+        public async Task TestPushCdfWriterPayloadInvalid(List<CdfWriterTaskData> data, string expected)
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+
+            var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+                destination.PushCdfWriterPayload("my-integration", data, CancellationToken.None));
+            Assert.Contains(expected, ex.Message, StringComparison.Ordinal);
+            // Nothing is sent for an invalid request.
+            Assert.Equal(0, server.Calls);
         }
 
         [Theory]
