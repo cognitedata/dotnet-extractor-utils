@@ -81,6 +81,22 @@ Classes
       <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CdfConnectionConfig.html">CdfConnectionConfig</a></h4>
       <section><p>Shared configuration for configuring the connection to CDF.</p>
 </section>
+      <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.html">CdfWriterBindingConfig</a></h4>
+      <section><p>A binding attaching either a registry task group or a single registry task to a mapping. The binding covers
+every resource the mapping declares. Set exactly one of <a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.html#Cognite_Extractor_Utils_Unstable_Configuration_CdfWriterBindingConfig_TaskGroupId">TaskGroupId</a> and <a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.html#Cognite_Extractor_Utils_Unstable_Configuration_CdfWriterBindingConfig_TaskId">TaskId</a>.</p>
+</section>
+      <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterConfig.html">CdfWriterConfig</a></h4>
+      <section><p>The root <code>cdf-writer</code> config section. When present, the extractor registers its merge mode,
+mappings and bindings with the CDF writer at startup, and writes
+go through the CDF writer instead of directly to CDF. There is no automatic fallback.</p>
+<p>Extractors add a <code>CdfWriter</code> property of this type to their root config.</p>
+</section>
+      <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterMappingConfig.html">CdfWriterMappingConfig</a></h4>
+      <section><p>A mapping definition in the <code>cdf-writer</code> config.</p>
+</section>
+      <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterResourceConfig.html">CdfWriterResourceConfig</a></h4>
+      <section><p>Config for one emitted resource of a mapping.</p>
+</section>
       <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.CertificateConfig.html">CertificateConfig</a></h4>
       <section><p>Configure options relating to SSL certificates.</p>
 </section>
@@ -108,6 +124,12 @@ extra information about the active revision.</p>
 </section>
       <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.SdkLoggingConfig.html">SdkLoggingConfig</a></h4>
       <section><p>Configuration for logging information from the SDK.</p>
+</section>
+      <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingParametersConfig.html">SpaceRoutingParametersConfig</a></h4>
+      <section><p>Space routing parameters for one resource.</p>
+</section>
+      <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingRuleConfig.html">SpaceRoutingRuleConfig</a></h4>
+      <section><p>A space routing rule.</p>
 </section>
       <h4><a class="xref" href="Cognite.Extractor.Utils.Unstable.Configuration.StaticConfigSource-1.html">StaticConfigSource&lt;T&gt;</a></h4>
       <section><p>Configuration source for a config that was provided externally,

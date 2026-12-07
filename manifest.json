@@ -1,5 +1,5 @@
 {
-  "docfx_version": "2.81.0+ba844df625370a6bd7c1ecab0d0ec4d1d9128ac4",
+  "docfx_version": "2.82.0+313077c44426d596596696a799f0d672bf347920",
   "source_base_path": "/home/runner/work/dotnet-extractor-utils/dotnet-extractor-utils/docfx_project",
   "xrefmap": "xrefmap.yml",
   "files": [
@@ -2399,6 +2399,34 @@
     },
     {
       "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.CdfWriterOperationFailure.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.CdfWriterOperationFailure.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.CdfWriterOperationFailure",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.CdfWriterOperationFailure.yml\" sourcestartlinenumber=\"1\">A single (task, resource, operation) call made by the CDF writer that did not succeed.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.CdfWriterExtensions",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.yml\" sourcestartlinenumber=\"1\">Extensions for configuring the CDF writer from extractor config.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
       "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.BaseCogniteConfig.yml",
       "output": {
         ".html": {
@@ -2424,6 +2452,62 @@
       "IsMRef": true,
       "Title": "Cognite.Extractor.Utils.Unstable.Configuration.CdfConnectionConfig",
       "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.CdfConnectionConfig.yml\" sourcestartlinenumber=\"1\">Shared configuration for configuring the connection to CDF.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.yml\" sourcestartlinenumber=\"1\">A binding attaching either a registry task group or a single registry task to a mapping. The binding covers\nevery resource the mapping declares. Set exactly one of <xref href=\"Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.TaskGroupId\" data-throw-if-not-resolved=\"false\"></xref> and <xref href=\"Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterBindingConfig.TaskId\" data-throw-if-not-resolved=\"false\"></xref>.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterConfig.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterConfig.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterConfig",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterConfig.yml\" sourcestartlinenumber=\"1\">The root <code>cdf-writer</code> config section. When present, the extractor registers its merge mode,\nmappings and bindings with the CDF writer at startup, and writes\ngo through the CDF writer instead of directly to CDF. There is no automatic fallback.</p>\n<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterConfig.yml\" sourcestartlinenumber=\"5\">Extractors add a <code>CdfWriter</code> property of this type to their root config.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterMappingConfig.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterMappingConfig.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterMappingConfig",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterMappingConfig.yml\" sourcestartlinenumber=\"1\">A mapping definition in the <code>cdf-writer</code> config.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterResourceConfig.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterResourceConfig.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterResourceConfig",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.CdfWriterResourceConfig.yml\" sourcestartlinenumber=\"1\">Config for one emitted resource of a mapping.</p>\n"
     },
     {
       "type": "ManagedReference",
@@ -2550,6 +2634,34 @@
       "IsMRef": true,
       "Title": "Cognite.Extractor.Utils.Unstable.Configuration.SdkLoggingConfig",
       "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.SdkLoggingConfig.yml\" sourcestartlinenumber=\"1\">Configuration for logging information from the SDK.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingParametersConfig.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingParametersConfig.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingParametersConfig",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingParametersConfig.yml\" sourcestartlinenumber=\"1\">Space routing parameters for one resource.</p>\n"
+    },
+    {
+      "type": "ManagedReference",
+      "source_relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingRuleConfig.yml",
+      "output": {
+        ".html": {
+          "relative_path": "api/Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingRuleConfig.html"
+        }
+      },
+      "version": "",
+      "Uid": null,
+      "IsMRef": true,
+      "Title": "Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingRuleConfig",
+      "Summary": "<p sourcefile=\"api/Cognite.Extractor.Utils.Unstable.Configuration.SpaceRoutingRuleConfig.yml\" sourcestartlinenumber=\"1\">A space routing rule.</p>\n"
     },
     {
       "type": "ManagedReference",
@@ -2901,11 +3013,11 @@
       "type": "Toc",
       "source_relative_path": "api/toc.yml",
       "output": {
-        ".json": {
-          "relative_path": "api/toc.json"
-        },
         ".html": {
           "relative_path": "api/toc.html"
+        },
+        ".json": {
+          "relative_path": "api/toc.json"
         }
       },
       "version": ""
@@ -2924,11 +3036,11 @@
       "type": "Toc",
       "source_relative_path": "toc.yml",
       "output": {
-        ".json": {
-          "relative_path": "toc.json"
-        },
         ".html": {
           "relative_path": "toc.html"
+        },
+        ".json": {
+          "relative_path": "toc.json"
         }
       },
       "version": ""
@@ -3047,11 +3159,11 @@
       "type": "Toc",
       "source_relative_path": "tutorials/toc.yml",
       "output": {
-        ".json": {
-          "relative_path": "tutorials/toc.json"
-        },
         ".html": {
           "relative_path": "tutorials/toc.html"
+        },
+        ".json": {
+          "relative_path": "tutorials/toc.json"
         }
       },
       "version": ""

@@ -114,106 +114,6 @@ a sequence of tasks in parallel.</p>
 </h3>
   <span class="small pull-right mobile-hide">
     <span class="divider">|</span>
-    <a href="https://github.com/cognitedata/dotnet-extractor-utils/new/master/apiSpec/new?filename=Cognite_Extractor_Common_Chunking_ChunkByHierarchy__2_System_Collections_Generic_IEnumerable___0__System_Int32_System_Func___0___1__System_Func___0___1__System_Collections_Generic_IEqualityComparer___1__.md&amp;value=---%0Auid%3A%20Cognite.Extractor.Common.Chunking.ChunkByHierarchy%60%602(System.Collections.Generic.IEnumerable%7B%60%600%7D%2CSystem.Int32%2CSystem.Func%7B%60%600%2C%60%601%7D%2CSystem.Func%7B%60%600%2C%60%601%7D%2CSystem.Collections.Generic.IEqualityComparer%7B%60%601%7D)%0Asummary%3A%20&#39;*You%20can%20override%20summary%20for%20the%20API%20here%20using%20*MARKDOWN*%20syntax&#39;%0A---%0A%0A*Please%20type%20below%20more%20information%20about%20this%20API%3A*%0A%0A">Edit this page</a>
-  </span>
-  <span class="small pull-right mobile-hide">
-    <a href="https://github.com/cognitedata/dotnet-extractor-utils/blob/master/Cognite.Common/Chunking.cs/#L139">View Source</a>
-  </span>
-  <a id="Cognite_Extractor_Common_Chunking_ChunkByHierarchy_" data-uid="Cognite.Extractor.Common.Chunking.ChunkByHierarchy*"></a>
-  <h4 id="Cognite_Extractor_Common_Chunking_ChunkByHierarchy__2_System_Collections_Generic_IEnumerable___0__System_Int32_System_Func___0___1__System_Func___0___1__System_Collections_Generic_IEqualityComparer___1__" data-uid="Cognite.Extractor.Common.Chunking.ChunkByHierarchy``2(System.Collections.Generic.IEnumerable{``0},System.Int32,System.Func{``0,``1},System.Func{``0,``1},System.Collections.Generic.IEqualityComparer{``1})">ChunkByHierarchy&lt;T, K&gt;(IEnumerable&lt;T&gt;, int, Func&lt;T, K&gt;, Func&lt;T, K&gt;, IEqualityComparer&lt;K&gt;?)</h4>
-  <div class="markdown level1 summary"><p>Chunk a list of entries with some sort of parent-child hierarchy into an ordered list where each element
-contains all the parents of the next. The first list has no parents, or the parents are not in the list of given elements.
-If <code class="paramref">maxSize</code> is set larger than 1, the lists are merged so that the first list may contain both
-the first and second layers, etc. respecting the maximum number of elements in each chunk.
-The final lists may be larger than <code class="paramref">maxSize</code>, it is only used to merge layers.
-This is useful when pushing large numbers of assets to CDF.</p>
-</div>
-  <div class="markdown level1 conceptual"></div>
-  <h5 class="declaration">Declaration</h5>
-  <div class="codewrapper">
-    <pre><code class="lang-csharp hljs">public static IEnumerable&lt;IEnumerable&lt;T&gt;&gt; ChunkByHierarchy&lt;T, K&gt;(this IEnumerable&lt;T&gt; input, int maxSize, Func&lt;T, K&gt; idSelector, Func&lt;T, K&gt; parentIdSelector, IEqualityComparer&lt;K&gt;? comparer = null) where K : notnull</code></pre>
-  </div>
-  <h5 class="parameters">Parameters</h5>
-  <table class="table table-bordered table-condensed">
-    <thead>
-      <tr>
-        <th>Type</th>
-        <th>Name</th>
-        <th>Description</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.ienumerable-1">IEnumerable</a>&lt;T&gt;</td>
-        <td><span class="parametername">input</span></td>
-        <td><p>Input list</p>
-</td>
-      </tr>
-      <tr>
-        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.int32">int</a></td>
-        <td><span class="parametername">maxSize</span></td>
-        <td><p>Maximum number of elements when merging lists</p>
-</td>
-      </tr>
-      <tr>
-        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.func-2">Func</a>&lt;T, K&gt;</td>
-        <td><span class="parametername">idSelector</span></td>
-        <td><p>Function to get id from each element</p>
-</td>
-      </tr>
-      <tr>
-        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.func-2">Func</a>&lt;T, K&gt;</td>
-        <td><span class="parametername">parentIdSelector</span></td>
-        <td><p>Function to get parentId from each element</p>
-</td>
-      </tr>
-      <tr>
-        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.iequalitycomparer-1">IEqualityComparer</a>&lt;K&gt;</td>
-        <td><span class="parametername">comparer</span></td>
-        <td><p>Optional equalitycomparer</p>
-</td>
-      </tr>
-    </tbody>
-  </table>
-  <h5 class="returns">Returns</h5>
-  <table class="table table-bordered table-condensed">
-    <thead>
-      <tr>
-        <th>Type</th>
-        <th>Description</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.ienumerable-1">IEnumerable</a>&lt;<a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.ienumerable-1">IEnumerable</a>&lt;T&gt;&gt;</td>
-        <td><p>A list of lists so that if they are consumed in order, all parents will be pushed ahead of children</p>
-</td>
-      </tr>
-    </tbody>
-  </table>
-  <h5 class="typeParameters">Type Parameters</h5>
-  <table class="table table-bordered table-condensed">
-    <thead>
-      <tr>
-        <th>Name</th>
-        <th>Description</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><span class="parametername">T</span></td>
-        <td><p>Element to be grouped</p>
-</td>
-      </tr>
-      <tr>
-        <td><span class="parametername">K</span></td>
-        <td><p>Type used for ids</p>
-</td>
-      </tr>
-    </tbody>
-  </table>
-  <span class="small pull-right mobile-hide">
-    <span class="divider">|</span>
     <a href="https://github.com/cognitedata/dotnet-extractor-utils/new/master/apiSpec/new?filename=Cognite_Extractor_Common_Chunking_ChunkBy__1_System_Collections_Generic_IEnumerable___0__System_Int32_.md&amp;value=---%0Auid%3A%20Cognite.Extractor.Common.Chunking.ChunkBy%60%601(System.Collections.Generic.IEnumerable%7B%60%600%7D%2CSystem.Int32)%0Asummary%3A%20&#39;*You%20can%20override%20summary%20for%20the%20API%20here%20using%20*MARKDOWN*%20syntax&#39;%0A---%0A%0A*Please%20type%20below%20more%20information%20about%20this%20API%3A*%0A%0A">Edit this page</a>
   </span>
   <span class="small pull-right mobile-hide">
@@ -366,6 +266,106 @@ Keys should be unique.</p>
       <tr>
         <td><span class="parametername">TVal</span></td>
         <td><p>Value type</p>
+</td>
+      </tr>
+    </tbody>
+  </table>
+  <span class="small pull-right mobile-hide">
+    <span class="divider">|</span>
+    <a href="https://github.com/cognitedata/dotnet-extractor-utils/new/master/apiSpec/new?filename=Cognite_Extractor_Common_Chunking_ChunkByHierarchy__2_System_Collections_Generic_IEnumerable___0__System_Int32_System_Func___0___1__System_Func___0___1__System_Collections_Generic_IEqualityComparer___1__.md&amp;value=---%0Auid%3A%20Cognite.Extractor.Common.Chunking.ChunkByHierarchy%60%602(System.Collections.Generic.IEnumerable%7B%60%600%7D%2CSystem.Int32%2CSystem.Func%7B%60%600%2C%60%601%7D%2CSystem.Func%7B%60%600%2C%60%601%7D%2CSystem.Collections.Generic.IEqualityComparer%7B%60%601%7D)%0Asummary%3A%20&#39;*You%20can%20override%20summary%20for%20the%20API%20here%20using%20*MARKDOWN*%20syntax&#39;%0A---%0A%0A*Please%20type%20below%20more%20information%20about%20this%20API%3A*%0A%0A">Edit this page</a>
+  </span>
+  <span class="small pull-right mobile-hide">
+    <a href="https://github.com/cognitedata/dotnet-extractor-utils/blob/master/Cognite.Common/Chunking.cs/#L139">View Source</a>
+  </span>
+  <a id="Cognite_Extractor_Common_Chunking_ChunkByHierarchy_" data-uid="Cognite.Extractor.Common.Chunking.ChunkByHierarchy*"></a>
+  <h4 id="Cognite_Extractor_Common_Chunking_ChunkByHierarchy__2_System_Collections_Generic_IEnumerable___0__System_Int32_System_Func___0___1__System_Func___0___1__System_Collections_Generic_IEqualityComparer___1__" data-uid="Cognite.Extractor.Common.Chunking.ChunkByHierarchy``2(System.Collections.Generic.IEnumerable{``0},System.Int32,System.Func{``0,``1},System.Func{``0,``1},System.Collections.Generic.IEqualityComparer{``1})">ChunkByHierarchy&lt;T, K&gt;(IEnumerable&lt;T&gt;, int, Func&lt;T, K&gt;, Func&lt;T, K&gt;, IEqualityComparer&lt;K&gt;?)</h4>
+  <div class="markdown level1 summary"><p>Chunk a list of entries with some sort of parent-child hierarchy into an ordered list where each element
+contains all the parents of the next. The first list has no parents, or the parents are not in the list of given elements.
+If <code class="paramref">maxSize</code> is set larger than 1, the lists are merged so that the first list may contain both
+the first and second layers, etc. respecting the maximum number of elements in each chunk.
+The final lists may be larger than <code class="paramref">maxSize</code>, it is only used to merge layers.
+This is useful when pushing large numbers of assets to CDF.</p>
+</div>
+  <div class="markdown level1 conceptual"></div>
+  <h5 class="declaration">Declaration</h5>
+  <div class="codewrapper">
+    <pre><code class="lang-csharp hljs">public static IEnumerable&lt;IEnumerable&lt;T&gt;&gt; ChunkByHierarchy&lt;T, K&gt;(this IEnumerable&lt;T&gt; input, int maxSize, Func&lt;T, K&gt; idSelector, Func&lt;T, K&gt; parentIdSelector, IEqualityComparer&lt;K&gt;? comparer = null) where K : notnull</code></pre>
+  </div>
+  <h5 class="parameters">Parameters</h5>
+  <table class="table table-bordered table-condensed">
+    <thead>
+      <tr>
+        <th>Type</th>
+        <th>Name</th>
+        <th>Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.ienumerable-1">IEnumerable</a>&lt;T&gt;</td>
+        <td><span class="parametername">input</span></td>
+        <td><p>Input list</p>
+</td>
+      </tr>
+      <tr>
+        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.int32">int</a></td>
+        <td><span class="parametername">maxSize</span></td>
+        <td><p>Maximum number of elements when merging lists</p>
+</td>
+      </tr>
+      <tr>
+        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.func-2">Func</a>&lt;T, K&gt;</td>
+        <td><span class="parametername">idSelector</span></td>
+        <td><p>Function to get id from each element</p>
+</td>
+      </tr>
+      <tr>
+        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.func-2">Func</a>&lt;T, K&gt;</td>
+        <td><span class="parametername">parentIdSelector</span></td>
+        <td><p>Function to get parentId from each element</p>
+</td>
+      </tr>
+      <tr>
+        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.iequalitycomparer-1">IEqualityComparer</a>&lt;K&gt;</td>
+        <td><span class="parametername">comparer</span></td>
+        <td><p>Optional equalitycomparer</p>
+</td>
+      </tr>
+    </tbody>
+  </table>
+  <h5 class="returns">Returns</h5>
+  <table class="table table-bordered table-condensed">
+    <thead>
+      <tr>
+        <th>Type</th>
+        <th>Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.ienumerable-1">IEnumerable</a>&lt;<a class="xref" href="https://learn.microsoft.com/dotnet/api/system.collections.generic.ienumerable-1">IEnumerable</a>&lt;T&gt;&gt;</td>
+        <td><p>A list of lists so that if they are consumed in order, all parents will be pushed ahead of children</p>
+</td>
+      </tr>
+    </tbody>
+  </table>
+  <h5 class="typeParameters">Type Parameters</h5>
+  <table class="table table-bordered table-condensed">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><span class="parametername">T</span></td>
+        <td><p>Element to be grouped</p>
+</td>
+      </tr>
+      <tr>
+        <td><span class="parametername">K</span></td>
+        <td><p>Type used for ids</p>
 </td>
       </tr>
     </tbody>
