@@ -280,6 +280,25 @@ namespace Cognite.Extractor.Utils.Unstable
             await InitTasks().ConfigureAwait(false);
             RegisterBuiltInActions();
             await InitActions().ConfigureAwait(false);
+            await SetupCdfWriter(token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Register the extractor identity, merge mode, mappings and bindings with the CDF writer when the <c>cdf-writer</c>
+        /// section is present. Runs at the end of init, so the config is in place before the first check-in.
+        /// </summary>
+        private async Task SetupCdfWriter(CancellationToken token)
+        {
+            var config = Provider.GetService<CdfWriterConfig>();
+            if (config == null) return;
+
+            var error = CdfWriterConfig.Validate(config);
+            if (error != null) throw new ConfigurationException(error);
+
+            if (Destination == null) throw new ConfigurationException("cdf-writer requires a CDF destination");
+
+            var result = await Destination.SetupCdfWriter(_integrationExternalId, GetExtractorVersion(), config, token).ConfigureAwait(false);
+            _logger.LogInformation("Registered cdf-writer config revision {Version} for integration {Integration}", result?.Version, _integrationExternalId);
         }
 
         /// <summary>
