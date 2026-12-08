@@ -59,6 +59,191 @@ namespace Cognite.Extractor.Utils.Unstable
         }
 
         /// <summary>
+        /// Send items to the CDF writer payload endpoint, grouped by task, emitted resource and operation. The request
+        /// is made through the SDK's CDF writer resource.
+        /// </summary>
+        /// <remarks>
+        /// A 422 response means an item failed validation and nothing was forwarded, and is thrown as a
+        /// <see cref="ResponseException"/> like any other failing status. A 207 response is returned normally, so
+        /// callers must check the result of each operation, see <see cref="GetFailures"/>.
+        /// </remarks>
+        /// <param name="destination">Destination to send through</param>
+        /// <param name="integrationId">External ID of the integration</param>
+        /// <param name="version">The config revision returned by setup, see <c>BaseExtractor.CdfWriterRevision</c>.
+        /// Sent with every request.</param>
+        /// <param name="data">Items to send, one entry per task. Task IDs must be unique within the request.</param>
+        /// <param name="token">Cancellation token</param>
+        /// <returns>The result of each CDF call made by the CDF writer</returns>
+        /// <exception cref="ResponseException">If the request is rejected or fails.</exception>
+        public static async Task<CdfWriterPayloadResponse> PushCdfWriterPayload(
+            this CogniteDestination destination,
+            string integrationId,
+            int version,
+            IEnumerable<CdfWriterTaskData> data,
+            CancellationToken token)
+        {
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            if (string.IsNullOrWhiteSpace(integrationId)) throw new ArgumentException("Integration id is required", nameof(integrationId));
+
+            var tasks = data.ToList();
+            ValidatePayload(tasks);
+
+            var request = new CdfWriterPayloadRequest
+            {
+                IntegrationId = integrationId,
+                Version = version,
+                Data = tasks,
+            };
+            return await destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Check the request against the constraints of the payload endpoint, so that mistakes are reported with
+        /// a precise message instead of failing the whole request with a 422. Task names must be the ones of the
+        /// online registry, which is checked by the CDF writer.
+        /// </summary>
+        private static void ValidatePayload(List<CdfWriterTaskData> tasks)
+        {
+            if (tasks.Count == 0) throw new ArgumentException("At least one task is required", "data");
+
+            var seen = new HashSet<string>();
+            foreach (var task in tasks)
+            {
+                if (task == null) throw new ArgumentException("Tasks must not be null", "data");
+                if (string.IsNullOrWhiteSpace(task.TaskId))
+                    throw new ArgumentException("Every task must have a task id", "data");
+                if (!seen.Add(task.TaskId!))
+                    throw new ArgumentException($"Task id '{task.TaskId}' is used more than once, task ids must be unique within a request", "data");
+                if (task.Resources == null || task.Resources.Count == 0)
+                    throw new ArgumentException($"Task '{task.TaskId}' has no resources", "data");
+
+                foreach (var resource in task.Resources)
+                {
+                    if (!_resourceOperations.TryGetValue(resource.Key, out var allowed))
+                        throw new ArgumentException(
+                            $"Resource '{resource.Key}' of task '{task.TaskId}' is not supported, expected one of {string.Join(", ", _resourceOperations.Keys)}", "data");
+
+                    var ops = resource.Value;
+                    var counts = new[] { ops?.Upsert?.Count(), ops?.Datapoints?.Count(), ops?.Delete?.Count() };
+                    if (counts.All(c => c == null))
+                        throw new ArgumentException($"Resource '{resource.Key}' of task '{task.TaskId}' has no operations", "data");
+                    if (counts.Any(c => c == 0))
+                        throw new ArgumentException(
+                            $"Resource '{resource.Key}' of task '{task.TaskId}' has an empty operation, leave operations without items as null", "data");
+
+                    var owner = $"resource '{resource.Key}' of task '{task.TaskId}'";
+                    CheckOperationAllowed(allowed, "upsert", ops!.Upsert != null, owner);
+                    CheckOperationAllowed(allowed, "datapoints", ops.Datapoints != null, owner);
+                    CheckOperationAllowed(allowed, "delete", ops.Delete != null, owner);
+                    ValidateItems(resource.Key, ops, owner);
+                }
+            }
+        }
+
+        // The operations each emitted resource accepts, from the payload endpoint's spaceRouting input contract.
+        private static readonly Dictionary<string, string[]> _resourceOperations = new Dictionary<string, string[]>
+        {
+            ["CogniteTimeseries"] = new[] { "upsert", "datapoints", "delete" },
+            ["CogniteSourceSystem"] = new[] { "upsert", "delete" },
+            ["CogniteStateSet"] = new[] { "upsert", "delete" },
+            ["CogniteAsset"] = new[] { "delete" },
+            ["edges"] = new[] { "delete" },
+        };
+
+        private static readonly string[] _datapointTypes = { "numeric", "string", "state" };
+
+        private static void CheckOperationAllowed(string[] allowed, string operation, bool present, string owner)
+        {
+            if (present && !allowed.Contains(operation))
+                throw new ArgumentException($"The {owner} does not accept the '{operation}' operation, it accepts {string.Join(", ", allowed)}", "data");
+        }
+
+        /// <summary>
+        /// Check the items of one resource against the item schemas of the payload endpoint.
+        /// </summary>
+        private static void ValidateItems(string resource, CdfWriterResourceOperations ops, string owner)
+        {
+            foreach (var item in ops.Upsert ?? Enumerable.Empty<CdfWriterUpsertItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every upsert item of the {owner} must have an external id", "data");
+            }
+
+            foreach (var item in ops.Datapoints ?? Enumerable.Empty<CdfWriterDatapointsItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every datapoints item of the {owner} must have an external id", "data");
+                if (item.Type == null || !_datapointTypes.Contains(item.Type))
+                    throw new ArgumentException(
+                        $"Datapoints item '{item.ExternalId}' of the {owner} must have a type of {string.Join(", ", _datapointTypes)}", "data");
+                if (item.Datapoints == null || !item.Datapoints.Any())
+                    throw new ArgumentException($"Datapoints item '{item.ExternalId}' of the {owner} has no data points", "data");
+            }
+
+            foreach (var item in ops.Delete ?? Enumerable.Empty<CdfWriterDeleteItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every delete item of the {owner} must have an external id", "data");
+                // Edge deletes must say so, every other resource deletes nodes, where the type may be omitted.
+                if (resource == "edges")
+                {
+                    if (item.InstanceType != "edge")
+                        throw new ArgumentException($"Delete item '{item.ExternalId}' of the {owner} must have instance type 'edge'", "data");
+                }
+                else if (item.InstanceType != null && item.InstanceType != "node")
+                {
+                    throw new ArgumentException($"Delete item '{item.ExternalId}' of the {owner} must have instance type 'node' or none", "data");
+                }
+            }
+        }
+
+        /// <summary>
+        /// A single (task, resource, operation) call made by the CDF writer that did not succeed.
+        /// </summary>
+        public sealed class CdfWriterOperationFailure
+        {
+            /// <summary>Task the operation belongs to.</summary>
+            public string? TaskId { get; set; }
+            /// <summary>Emitted resource, for example CogniteTimeseries.</summary>
+            public string Resource { get; set; } = "";
+            /// <summary>Operation, upsert, datapoints or delete.</summary>
+            public string Operation { get; set; } = "";
+            /// <summary>The result returned by the CDF writer.</summary>
+            public CdfWriterOperationResult Result { get; set; } = new CdfWriterOperationResult();
+        }
+
+        /// <summary>
+        /// List the operations of a payload response whose CDF call failed, that is whose status is 400 or above.
+        /// Operations without a status, where every item was skipped, are not failures.
+        /// </summary>
+        /// <param name="response">Response from <see cref="PushCdfWriterPayload"/></param>
+        /// <returns>The failed operations, empty if everything succeeded.</returns>
+        public static IEnumerable<CdfWriterOperationFailure> GetFailures(this CdfWriterPayloadResponse response)
+        {
+            if (response == null) throw new ArgumentNullException(nameof(response));
+            foreach (var task in response.Data ?? Enumerable.Empty<CdfWriterTaskDataResult>())
+            {
+                foreach (var resource in task.Resources ?? new Dictionary<string, Dictionary<string, CdfWriterOperationResult>>())
+                {
+                    foreach (var op in resource.Value)
+                    {
+                        if (op.Value.Status is int status && status >= 400)
+                        {
+                            yield return new CdfWriterOperationFailure
+                            {
+                                TaskId = task.TaskId,
+                                Resource = resource.Key,
+                                Operation = op.Key,
+                                Result = op.Value,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// Build the request sent to the CDF writer setup endpoint. Mappings and bindings are sent as configured.
         /// </summary>
         /// <param name="config">The <c>cdf-writer</c> config</param>
