@@ -91,7 +91,7 @@ namespace ExtractorUtils.Test.Unit.Unstable
             _output = output;
         }
 
-        private (DummyExtractor, DummySink) CreateExtractor(int? revision = null, bool withDestination = false)
+        private (DummyExtractor, DummySink) CreateExtractor(int? revision = null, bool withDestination = false, CdfWriterConfig cdfWriterConfig = null)
         {
             var sink = new DummySink();
             var services = new ServiceCollection();
@@ -100,9 +100,60 @@ namespace ExtractorUtils.Test.Unit.Unstable
             services.AddTestLogging(_output);
             services.AddTransient<ExtractorTaskScheduler>();
             services.AddTransient<DummyExtractor>();
+            if (cdfWriterConfig != null) services.AddSingleton(cdfWriterConfig);
             if (withDestination) services.AddTestCogniteDestination();
             var provider = services.BuildServiceProvider();
             return (provider.GetRequiredService<DummyExtractor>(), sink);
+        }
+
+        private static CdfWriterConfig ValidCdfWriterConfig() => new CdfWriterConfig
+        {
+            Mappings = new List<CdfWriterMappingConfig>
+            {
+                new CdfWriterMappingConfig
+                {
+                    ExternalId = "m1",
+                    Name = "M1",
+                    Kind = CdfWriterConfig.KindSpaceRouting,
+                    Resources = new Dictionary<string, CdfWriterResourceConfig>
+                    {
+                        ["CogniteTimeseries"] = new CdfWriterResourceConfig { Parameters = new SpaceRoutingParametersConfig { Default = "sp" } },
+                    },
+                },
+            },
+            Bindings = new List<CdfWriterBindingConfig>
+            {
+                new CdfWriterBindingConfig { MappingId = "m1", TaskGroupId = "group" },
+            },
+        };
+
+        [Fact]
+        public async Task TestCdfWriterAbsentSkipsSetup()
+        {
+            // No cdf-writer section and no destination: init must not try to call CDF.
+            var (ext, _) = CreateExtractor();
+
+            await ext.Init(CancellationToken.None);
+        }
+
+        [Fact]
+        public async Task TestCdfWriterValidatesConfigBeforeSetup()
+        {
+            // Invalid cdf-writer section: rejected at init, before any call to CDF.
+            var (ext, _) = CreateExtractor(cdfWriterConfig: new CdfWriterConfig());
+
+            var ex = await Assert.ThrowsAsync<ConfigurationException>(() => ext.Init(CancellationToken.None));
+            Assert.Contains("cdf-writer.mappings", ex.Message);
+        }
+
+        [Fact]
+        public async Task TestCdfWriterRequiresDestination()
+        {
+            // Valid config, but no CDF destination to register it with.
+            var (ext, _) = CreateExtractor(cdfWriterConfig: ValidCdfWriterConfig());
+
+            var ex = await Assert.ThrowsAsync<ConfigurationException>(() => ext.Init(CancellationToken.None));
+            Assert.Contains("requires a CDF destination", ex.Message);
         }
 
         [Fact]
