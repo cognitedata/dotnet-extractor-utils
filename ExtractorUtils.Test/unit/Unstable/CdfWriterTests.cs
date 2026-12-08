@@ -266,6 +266,7 @@ cdf-writer:
             public string? LastUrl { get; private set; }
             public string? LastBody { get; private set; }
             public int Calls { get; private set; }
+            public string? Body { get; set; }
 
             public async Task<HttpResponseMessage> Send(HttpRequestMessage message, CancellationToken token)
             {
@@ -285,7 +286,7 @@ cdf-writer:
                 {
                     StatusCode = Status,
                     Content = new StringContent(Status == HttpStatusCode.OK
-                        ? "{\"integrationId\":\"my-integration\",\"version\":3}"
+                        ? Body ?? "{\"integrationId\":\"my-integration\",\"version\":3}"
                         : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}",
                         System.Text.Encoding.UTF8, "application/json"),
                 };
