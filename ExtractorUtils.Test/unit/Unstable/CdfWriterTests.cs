@@ -282,6 +282,9 @@ cdf-writer:
                 Calls++;
                 LastUrl = uri;
                 LastBody = await message.Content!.ReadAsStringAsync(token);
+                var responseBody = Body ?? (Status == HttpStatusCode.OK
+                    ? "{\"integrationId\":\"my-integration\",\"version\":3}"
+                    : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}");
                 return new HttpResponseMessage
                 {
                     StatusCode = Status,
