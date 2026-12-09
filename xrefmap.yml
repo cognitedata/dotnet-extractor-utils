@@ -13813,6 +13813,23 @@ references:
   fullName.vb: Cognite.Extractor.Utils.Unstable.BaseExtractor(Of TConfig).CancelMonitoredTaskAndWait
   nameWithType: BaseExtractor<TConfig>.CancelMonitoredTaskAndWait
   nameWithType.vb: BaseExtractor(Of TConfig).CancelMonitoredTaskAndWait
+- uid: Cognite.Extractor.Utils.Unstable.BaseExtractor`1.CdfWriterRevision
+  name: CdfWriterRevision
+  href: api/Cognite.Extractor.Utils.Unstable.BaseExtractor-1.html#Cognite_Extractor_Utils_Unstable_BaseExtractor_1_CdfWriterRevision
+  commentId: P:Cognite.Extractor.Utils.Unstable.BaseExtractor`1.CdfWriterRevision
+  fullName: Cognite.Extractor.Utils.Unstable.BaseExtractor<TConfig>.CdfWriterRevision
+  fullName.vb: Cognite.Extractor.Utils.Unstable.BaseExtractor(Of TConfig).CdfWriterRevision
+  nameWithType: BaseExtractor<TConfig>.CdfWriterRevision
+  nameWithType.vb: BaseExtractor(Of TConfig).CdfWriterRevision
+- uid: Cognite.Extractor.Utils.Unstable.BaseExtractor`1.CdfWriterRevision*
+  name: CdfWriterRevision
+  href: api/Cognite.Extractor.Utils.Unstable.BaseExtractor-1.html#Cognite_Extractor_Utils_Unstable_BaseExtractor_1_CdfWriterRevision_
+  commentId: Overload:Cognite.Extractor.Utils.Unstable.BaseExtractor`1.CdfWriterRevision
+  isSpec: "True"
+  fullName: Cognite.Extractor.Utils.Unstable.BaseExtractor<TConfig>.CdfWriterRevision
+  fullName.vb: Cognite.Extractor.Utils.Unstable.BaseExtractor(Of TConfig).CdfWriterRevision
+  nameWithType: BaseExtractor<TConfig>.CdfWriterRevision
+  nameWithType.vb: BaseExtractor(Of TConfig).CdfWriterRevision
 - uid: Cognite.Extractor.Utils.Unstable.BaseExtractor`1.Config
   name: Config
   href: api/Cognite.Extractor.Utils.Unstable.BaseExtractor-1.html#Cognite_Extractor_Utils_Unstable_BaseExtractor_1_Config
@@ -14265,15 +14282,15 @@ references:
   isSpec: "True"
   fullName: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.GetFailures
   nameWithType: CdfWriterExtensions.GetFailures
-- uid: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination,System.String,System.Collections.Generic.IEnumerable{CogniteSdk.Alpha.CdfWriterTaskData},System.Threading.CancellationToken)
-  name: PushCdfWriterPayload(CogniteDestination, string, IEnumerable<CdfWriterTaskData>, CancellationToken)
-  href: api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.html#Cognite_Extractor_Utils_Unstable_CdfWriterExtensions_PushCdfWriterPayload_Cognite_Extractor_Utils_CogniteDestination_System_String_System_Collections_Generic_IEnumerable_CogniteSdk_Alpha_CdfWriterTaskData__System_Threading_CancellationToken_
-  commentId: M:Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination,System.String,System.Collections.Generic.IEnumerable{CogniteSdk.Alpha.CdfWriterTaskData},System.Threading.CancellationToken)
-  name.vb: PushCdfWriterPayload(CogniteDestination, String, IEnumerable(Of CdfWriterTaskData), CancellationToken)
-  fullName: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination, string, System.Collections.Generic.IEnumerable<CogniteSdk.Alpha.CdfWriterTaskData>, System.Threading.CancellationToken)
-  fullName.vb: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination, String, System.Collections.Generic.IEnumerable(Of CogniteSdk.Alpha.CdfWriterTaskData), System.Threading.CancellationToken)
-  nameWithType: CdfWriterExtensions.PushCdfWriterPayload(CogniteDestination, string, IEnumerable<CdfWriterTaskData>, CancellationToken)
-  nameWithType.vb: CdfWriterExtensions.PushCdfWriterPayload(CogniteDestination, String, IEnumerable(Of CdfWriterTaskData), CancellationToken)
+- uid: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination,System.String,System.Int32,System.Collections.Generic.IEnumerable{CogniteSdk.Alpha.CdfWriterTaskData},System.Threading.CancellationToken)
+  name: PushCdfWriterPayload(CogniteDestination, string, int, IEnumerable<CdfWriterTaskData>, CancellationToken)
+  href: api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.html#Cognite_Extractor_Utils_Unstable_CdfWriterExtensions_PushCdfWriterPayload_Cognite_Extractor_Utils_CogniteDestination_System_String_System_Int32_System_Collections_Generic_IEnumerable_CogniteSdk_Alpha_CdfWriterTaskData__System_Threading_CancellationToken_
+  commentId: M:Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination,System.String,System.Int32,System.Collections.Generic.IEnumerable{CogniteSdk.Alpha.CdfWriterTaskData},System.Threading.CancellationToken)
+  name.vb: PushCdfWriterPayload(CogniteDestination, String, Integer, IEnumerable(Of CdfWriterTaskData), CancellationToken)
+  fullName: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination, string, int, System.Collections.Generic.IEnumerable<CogniteSdk.Alpha.CdfWriterTaskData>, System.Threading.CancellationToken)
+  fullName.vb: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload(Cognite.Extractor.Utils.CogniteDestination, String, Integer, System.Collections.Generic.IEnumerable(Of CogniteSdk.Alpha.CdfWriterTaskData), System.Threading.CancellationToken)
+  nameWithType: CdfWriterExtensions.PushCdfWriterPayload(CogniteDestination, string, int, IEnumerable<CdfWriterTaskData>, CancellationToken)
+  nameWithType.vb: CdfWriterExtensions.PushCdfWriterPayload(CogniteDestination, String, Integer, IEnumerable(Of CdfWriterTaskData), CancellationToken)
 - uid: Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.PushCdfWriterPayload*
   name: PushCdfWriterPayload
   href: api/Cognite.Extractor.Utils.Unstable.CdfWriterExtensions.html#Cognite_Extractor_Utils_Unstable_CdfWriterExtensions_PushCdfWriterPayload_
