@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Cognite.Extensions;
@@ -8,6 +9,7 @@ using Cognite.Extractor.Common;
 using Cognite.Extractor.Utils.Unstable.Configuration;
 using CogniteSdk;
 using CogniteSdk.Alpha;
+using Microsoft.Extensions.Logging;
 
 namespace Cognite.Extractor.Utils.Unstable
 {
@@ -26,6 +28,9 @@ namespace Cognite.Extractor.Utils.Unstable
         /// <param name="extractorId">Extractor type and version</param>
         /// <param name="config">The <c>cdf-writer</c> config</param>
         /// <param name="token">Cancellation token</param>
+        /// <param name="logger">If set, the request that failed is logged at error level: method, URL, known headers
+        /// with the token redacted, body, and the response.</param>
+        /// <param name="endpoint">Full URL of the setup endpoint, for the log, see <see cref="GetCdfWriterUrl"/>.</param>
         /// <returns>The config revision stored by the CDF writer</returns>
         /// <exception cref="ConfigurationException">If CDF rejects the config. Retrying with the same config will not help.</exception>
         /// <exception cref="CogniteUtilsException">If the request fails for other reasons, such as rate limiting or server errors.</exception>
@@ -34,7 +39,9 @@ namespace Cognite.Extractor.Utils.Unstable
             string integrationId,
             ExtractorId extractorId,
             CdfWriterConfig config,
-            CancellationToken token)
+            CancellationToken token,
+            ILogger? logger = null,
+            string? endpoint = null)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             if (extractorId == null) throw new ArgumentNullException(nameof(extractorId));
@@ -50,12 +57,59 @@ namespace Cognite.Extractor.Utils.Unstable
             }
             catch (ResponseException ex) when (IsPermanentFailure(ex.Code))
             {
+                LogFailedRequest(logger, "setup", endpoint, SerializeBody(request, indented: true), ex);
                 throw new ConfigurationException($"CDF rejected the cdf-writer configuration: {ex.Code} {ex.Message}", ex);
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
             {
+                LogFailedRequest(logger, "setup", endpoint, SerializeBody(request, indented: true), ex);
                 throw new CogniteUtilsException($"Failed to send cdf-writer configuration to CDF: {ex.Message}", ex);
             }
+        }
+
+        /// <summary>
+        /// The URL of a CDF writer endpoint, <c>{base-url}/api/v1/projects/{project}/cdfwriter/{operation}</c>.
+        /// </summary>
+        /// <param name="baseUrl">CDF base URL</param>
+        /// <param name="project">CDF project</param>
+        /// <param name="operation"><c>setup</c> or <c>payload</c></param>
+        public static string GetCdfWriterUrl(string baseUrl, string? project, string operation)
+        {
+            return $"{baseUrl.TrimEnd('/')}/api/v1/projects/{project}/cdfwriter/{operation}";
+        }
+
+        private static string SerializeBody(object request, bool indented)
+        {
+            try
+            {
+                var options = new JsonSerializerOptions(Oryx.Cognite.Common.jsonOptions) { WriteIndented = indented };
+                return JsonSerializer.Serialize(request, options);
+            }
+            catch (Exception e)
+            {
+                return $"<could not serialize the request: {e.Message}>";
+            }
+        }
+
+        /// <summary>
+        /// Log a failed CDF writer request at error level, so that it can be reproduced. The headers are the ones that
+        /// are always set, the SDK adds others, and the token is never logged.
+        /// </summary>
+        private static void LogFailedRequest(ILogger? logger, string operation, string? endpoint, string body, Exception ex)
+        {
+            if (logger == null) return;
+            string response = ex.Message;
+            if (ex is ResponseException rex)
+            {
+                var extra = rex.Extra.ValueKind == JsonValueKind.Undefined ? "" : rex.Extra.ToString();
+                response = $"{rex.Code} {rex.Message}, request id {rex.RequestId ?? "unknown"}, {extra}";
+            }
+            logger.LogError(
+                "cdf-writer {Operation} request failed.\nRequest: POST {Url}\nHeaders: Content-Type: application/json, cdf-version: alpha, Authorization: Bearer <redacted>\nBody: {Body}\nResponse: {Response}",
+                operation,
+                endpoint ?? $"<base-url>/api/v1/projects/<project>/cdfwriter/{operation}",
+                body,
+                response);
         }
 
         /// <summary>
@@ -73,6 +127,9 @@ namespace Cognite.Extractor.Utils.Unstable
         /// Sent with every request.</param>
         /// <param name="data">Items to send, one entry per task. Task IDs must be unique within the request.</param>
         /// <param name="token">Cancellation token</param>
+        /// <param name="logger">If set, a failed request is logged at error level: method, URL, known headers with the
+        /// token redacted, a summary of the body (task ids and item counts, not the items), and the response.</param>
+        /// <param name="endpoint">Full URL of the payload endpoint, for the log, see <see cref="GetCdfWriterUrl"/>.</param>
         /// <returns>The result of each CDF call made by the CDF writer</returns>
         /// <exception cref="ResponseException">If the request is rejected or fails.</exception>
         public static async Task<CdfWriterPayloadResponse> PushCdfWriterPayload(
@@ -80,7 +137,9 @@ namespace Cognite.Extractor.Utils.Unstable
             string integrationId,
             int version,
             IEnumerable<CdfWriterTaskData> data,
-            CancellationToken token)
+            CancellationToken token,
+            ILogger? logger = null,
+            string? endpoint = null)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -95,7 +154,33 @@ namespace Cognite.Extractor.Utils.Unstable
                 Version = version,
                 Data = tasks,
             };
-            return await destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token).ConfigureAwait(false);
+            try
+            {
+                return await destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                // The items can be large, so only say what was sent.
+                LogFailedRequest(logger, "payload", endpoint, SummarizePayload(integrationId, version, tasks), ex);
+                throw;
+            }
+        }
+
+        private static string SummarizePayload(string integrationId, int version, List<CdfWriterTaskData> tasks)
+        {
+            var summary = tasks.Select(t => new
+            {
+                taskId = t.TaskId,
+                resources = t.Resources!.ToDictionary(
+                    r => r.Key,
+                    r => new
+                    {
+                        upsert = r.Value.Upsert?.Count(),
+                        datapoints = r.Value.Datapoints?.Count(),
+                        delete = r.Value.Delete?.Count(),
+                    }),
+            });
+            return SerializeBody(new { integrationId, version, data = summary }, indented: false);
         }
 
         /// <summary>

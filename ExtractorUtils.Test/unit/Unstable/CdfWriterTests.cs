@@ -266,7 +266,6 @@ cdf-writer:
             public string? LastUrl { get; private set; }
             public string? LastBody { get; private set; }
             public int Calls { get; private set; }
-            public string? Body { get; set; }
 
             public async Task<HttpResponseMessage> Send(HttpRequestMessage message, CancellationToken token)
             {
@@ -282,14 +281,11 @@ cdf-writer:
                 Calls++;
                 LastUrl = uri;
                 LastBody = await message.Content!.ReadAsStringAsync(token);
-                var responseBody = Body ?? (Status == HttpStatusCode.OK
-                    ? "{\"integrationId\":\"my-integration\",\"version\":3}"
-                    : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}");
                 return new HttpResponseMessage
                 {
                     StatusCode = Status,
                     Content = new StringContent(Status == HttpStatusCode.OK
-                        ? Body ?? "{\"integrationId\":\"my-integration\",\"version\":3}"
+                        ? "{\"integrationId\":\"my-integration\",\"version\":3}"
                         : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}",
                         System.Text.Encoding.UTF8, "application/json"),
                 };
@@ -546,6 +542,71 @@ cdf-writer:
                 destination.SetupCdfWriter("my-integration", extractorId, Valid(), CancellationToken.None));
             Assert.Contains("cdf-writer", exc.Message, StringComparison.Ordinal);
             Assert.Contains("test failure", exc.Message, StringComparison.Ordinal);
+        }
+
+        private sealed class CapturingLogger : ILogger
+        {
+            public List<string> Messages { get; } = new List<string>();
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (logLevel == LogLevel.Error) Messages.Add(formatter(state, exception));
+            }
+        }
+
+        [Fact]
+        public async Task TestSetupCdfWriterFailureLogsTheRequest()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Status = HttpStatusCode.UnprocessableEntity;
+            var logger = new CapturingLogger();
+            var url = CdfWriterExtensions.GetCdfWriterUrl("https://api.example.com/", "my-project", "setup");
+
+            await Assert.ThrowsAsync<ConfigurationException>(() =>
+                destination.SetupCdfWriter("my-integration", extractorId, Valid(), CancellationToken.None, logger, url));
+
+            var message = Assert.Single(logger.Messages);
+            Assert.Contains("POST https://api.example.com/api/v1/projects/my-project/cdfwriter/setup", message, StringComparison.Ordinal);
+            Assert.Contains("cdf-version: alpha", message, StringComparison.Ordinal);
+            Assert.Contains("Authorization: Bearer <redacted>", message, StringComparison.Ordinal);
+            // The body is the one that was sent.
+            Assert.Contains("\"integrationId\": \"my-integration\"", message, StringComparison.Ordinal);
+            Assert.Contains("422", message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task TestSetupCdfWriterSuccessDoesNotLog()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = @"{ ""integrationId"": ""my-integration"", ""version"": 4 }";
+            var logger = new CapturingLogger();
+
+            var response = await destination.SetupCdfWriter("my-integration", extractorId, Valid(), CancellationToken.None, logger, null);
+
+            Assert.Equal(4, response.Version);
+            Assert.Empty(logger.Messages);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadFailureLogsASummary()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Status = HttpStatusCode.UnprocessableEntity;
+            var logger = new CapturingLogger();
+
+            await Assert.ThrowsAsync<ResponseException>(() =>
+                destination.PushCdfWriterPayload("my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, logger, null));
+
+            var message = Assert.Single(logger.Messages);
+            Assert.Contains("cdf-writer payload request failed", message, StringComparison.Ordinal);
+            // Task ids and counts, not the items.
+            Assert.Contains("\"version\":3", message, StringComparison.Ordinal);
+            Assert.Contains("\"taskId\":\"t\"", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"externalId\"", message, StringComparison.Ordinal);
         }
 
         [Fact]

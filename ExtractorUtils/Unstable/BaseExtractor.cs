@@ -304,7 +304,11 @@ namespace Cognite.Extractor.Utils.Unstable
 
             if (Destination == null) throw new ConfigurationException("cdf-writer requires a CDF destination");
 
-            var result = await Destination.SetupCdfWriter(_integrationExternalId, GetExtractorVersion(), config, token).ConfigureAwait(false);
+            // Lets a failed setup request be logged in full, the URL is only known from the connection config.
+            var connection = Provider.GetService<ConnectionConfig>();
+            var endpoint = connection == null ? null : CdfWriterExtensions.GetCdfWriterUrl(connection.BaseUrl, connection.Project, "setup");
+            var result = await Destination.SetupCdfWriter(
+                _integrationExternalId, GetExtractorVersion(), config, token, _logger, endpoint).ConfigureAwait(false);
             if (result != null) CdfWriterRevision = result.Version;
             _logger.LogInformation("Registered cdf-writer config revision {Version} for integration {Integration}", result?.Version, _integrationExternalId);
         }
