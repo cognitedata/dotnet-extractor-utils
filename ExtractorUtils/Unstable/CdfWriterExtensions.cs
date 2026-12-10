@@ -59,6 +59,54 @@ namespace Cognite.Extractor.Utils.Unstable
         }
 
         /// <summary>
+        /// The URL of a CDF writer endpoint, <c>{base-url}/api/v1/projects/{project}/cdfwriter/{operation}</c>.
+        /// </summary>
+        /// <param name="baseUrl">CDF base URL</param>
+        /// <param name="project">CDF project</param>
+        /// <param name="operation"><c>setup</c> or <c>payload</c></param>
+        public static string GetCdfWriterUrl(string baseUrl, string? project, string operation)
+        {
+            return $"{baseUrl.TrimEnd('/')}/api/v1/projects/{project}/cdfwriter/{operation}";
+        }
+
+        private static string SerializeBody(object request, bool indented)
+        {
+            try
+            {
+                var options = new JsonSerializerOptions(Oryx.Cognite.Common.jsonOptions) { WriteIndented = indented };
+                return JsonSerializer.Serialize(request, options);
+            }
+            catch (Exception e)
+            {
+                return $"<could not serialize the request: {e.Message}>";
+            }
+        }
+
+        /// <summary>
+        /// Log a failed CDF writer request at error level, so that it can be reproduced. The headers are the ones that
+        /// are always set, the SDK adds others, and the token is never logged.
+        /// </summary>
+        private static void LogFailedRequest(ILogger? logger, string operation, string? endpoint, string body, Exception ex)
+        {
+            if (logger == null) return;
+            string response = ex.Message;
+            if (ex is ResponseException rex)
+            {
+                response = $"{rex.Code} {rex.Message}, request id {(string.IsNullOrEmpty(rex.RequestId) ? "unknown" : rex.RequestId)}";
+                if (rex.Extra.ValueKind != JsonValueKind.Undefined) response += $"\nExtra: {rex.Extra}";
+                // The CDF writer lists what failed validation as errors: [{ path, reason }].
+                foreach (var detail in rex.AdditionalData ?? new Dictionary<string, JsonElement>())
+                    response += $"\n{detail.Key}: {detail.Value}";
+            }
+            logger.LogError(
+                "cdf-writer {Operation} request failed.\nRequest: POST {Url}\nHeaders: Content-Type: application/json, cdf-version: alpha, Authorization: Bearer <redacted>\nBody: {Body}\nResponse: {Response}",
+                operation,
+                endpoint ?? $"<base-url>/api/v1/projects/<project>/cdfwriter/{operation}",
+                body,
+                response);
+        }
+
+        /// <summary>
         /// Send items to the CDF writer payload endpoint, grouped by task, emitted resource and operation. The request
         /// is made through the SDK's CDF writer resource.
         /// </summary>
