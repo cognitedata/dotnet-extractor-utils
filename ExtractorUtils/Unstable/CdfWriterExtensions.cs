@@ -8,6 +8,7 @@ using Cognite.Extractor.Common;
 using Cognite.Extractor.Utils.Unstable.Configuration;
 using CogniteSdk;
 using CogniteSdk.Alpha;
+using Microsoft.Extensions.Logging;
 
 namespace Cognite.Extractor.Utils.Unstable
 {
