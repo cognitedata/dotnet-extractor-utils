@@ -69,6 +69,8 @@ namespace Cognite.Extractor.Utils.Unstable
         /// </remarks>
         /// <param name="destination">Destination to send through</param>
         /// <param name="integrationId">External ID of the integration</param>
+        /// <param name="version">The config revision returned by setup, see <c>BaseExtractor.CdfWriterRevision</c>.
+        /// Sent with every request.</param>
         /// <param name="data">Items to send, one entry per task. Task IDs must be unique within the request.</param>
         /// <param name="token">Cancellation token</param>
         /// <returns>The result of each CDF call made by the CDF writer</returns>
@@ -76,6 +78,7 @@ namespace Cognite.Extractor.Utils.Unstable
         public static async Task<CdfWriterPayloadResponse> PushCdfWriterPayload(
             this CogniteDestination destination,
             string integrationId,
+            int version,
             IEnumerable<CdfWriterTaskData> data,
             CancellationToken token)
         {
@@ -89,6 +92,7 @@ namespace Cognite.Extractor.Utils.Unstable
             var request = new CdfWriterPayloadRequest
             {
                 IntegrationId = integrationId,
+                Version = version,
                 Data = tasks,
             };
             return await destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token).ConfigureAwait(false);
@@ -116,6 +120,10 @@ namespace Cognite.Extractor.Utils.Unstable
 
                 foreach (var resource in task.Resources)
                 {
+                    if (!_resourceOperations.TryGetValue(resource.Key, out var allowed))
+                        throw new ArgumentException(
+                            $"Resource '{resource.Key}' of task '{task.TaskId}' is not supported, expected one of {string.Join(", ", _resourceOperations.Keys)}", "data");
+
                     var ops = resource.Value;
                     var counts = new[] { ops?.Upsert?.Count(), ops?.Datapoints?.Count(), ops?.Delete?.Count() };
                     if (counts.All(c => c == null))
@@ -123,6 +131,69 @@ namespace Cognite.Extractor.Utils.Unstable
                     if (counts.Any(c => c == 0))
                         throw new ArgumentException(
                             $"Resource '{resource.Key}' of task '{task.TaskId}' has an empty operation, leave operations without items as null", "data");
+
+                    var owner = $"resource '{resource.Key}' of task '{task.TaskId}'";
+                    CheckOperationAllowed(allowed, "upsert", ops!.Upsert != null, owner);
+                    CheckOperationAllowed(allowed, "datapoints", ops.Datapoints != null, owner);
+                    CheckOperationAllowed(allowed, "delete", ops.Delete != null, owner);
+                    ValidateItems(resource.Key, ops, owner);
+                }
+            }
+        }
+
+        // The operations each emitted resource accepts, from the payload endpoint's spaceRouting input contract.
+        private static readonly Dictionary<string, string[]> _resourceOperations = new Dictionary<string, string[]>
+        {
+            ["CogniteTimeseries"] = new[] { "upsert", "datapoints", "delete" },
+            ["CogniteSourceSystem"] = new[] { "upsert", "delete" },
+            ["CogniteStateSet"] = new[] { "upsert", "delete" },
+            ["CogniteAsset"] = new[] { "delete" },
+            ["edges"] = new[] { "delete" },
+        };
+
+        private static readonly string[] _datapointTypes = { "numeric", "string", "state" };
+
+        private static void CheckOperationAllowed(string[] allowed, string operation, bool present, string owner)
+        {
+            if (present && !allowed.Contains(operation))
+                throw new ArgumentException($"The {owner} does not accept the '{operation}' operation, it accepts {string.Join(", ", allowed)}", "data");
+        }
+
+        /// <summary>
+        /// Check the items of one resource against the item schemas of the payload endpoint.
+        /// </summary>
+        private static void ValidateItems(string resource, CdfWriterResourceOperations ops, string owner)
+        {
+            foreach (var item in ops.Upsert ?? Enumerable.Empty<CdfWriterUpsertItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every upsert item of the {owner} must have an external id", "data");
+            }
+
+            foreach (var item in ops.Datapoints ?? Enumerable.Empty<CdfWriterDatapointsItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every datapoints item of the {owner} must have an external id", "data");
+                if (item.Type == null || !_datapointTypes.Contains(item.Type))
+                    throw new ArgumentException(
+                        $"Datapoints item '{item.ExternalId}' of the {owner} must have a type of {string.Join(", ", _datapointTypes)}", "data");
+                if (item.Datapoints == null || !item.Datapoints.Any())
+                    throw new ArgumentException($"Datapoints item '{item.ExternalId}' of the {owner} has no data points", "data");
+            }
+
+            foreach (var item in ops.Delete ?? Enumerable.Empty<CdfWriterDeleteItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every delete item of the {owner} must have an external id", "data");
+                // Edge deletes must say so, every other resource deletes nodes, where the type may be omitted.
+                if (resource == "edges")
+                {
+                    if (item.InstanceType != "edge")
+                        throw new ArgumentException($"Delete item '{item.ExternalId}' of the {owner} must have instance type 'edge'", "data");
+                }
+                else if (item.InstanceType != null && item.InstanceType != "node")
+                {
+                    throw new ArgumentException($"Delete item '{item.ExternalId}' of the {owner} must have instance type 'node' or none", "data");
                 }
             }
         }

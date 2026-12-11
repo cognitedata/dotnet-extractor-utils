@@ -282,6 +282,9 @@ cdf-writer:
                 Calls++;
                 LastUrl = uri;
                 LastBody = await message.Content!.ReadAsStringAsync(token);
+                var responseBody = Body ?? (Status == HttpStatusCode.OK
+                    ? "{\"integrationId\":\"my-integration\",\"version\":3}"
+                    : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}");
                 return new HttpResponseMessage
                 {
                     StatusCode = Status,
@@ -425,12 +428,14 @@ cdf-writer:
                     }
                 },
             });
-            var response = await destination.PushCdfWriterPayload("my-integration", new[] { task }, CancellationToken.None);
+            var response = await destination.PushCdfWriterPayload("my-integration", 3, new[] { task }, CancellationToken.None);
 
             Assert.Equal(1, server.Calls);
             Assert.EndsWith("/cdfwriter/payload", server.LastUrl, StringComparison.Ordinal);
             var body = JsonNode.Parse(server.LastBody!)!;
             Assert.Equal("my-integration", body["integrationId"]!.GetValue<string>());
+            // The config revision from setup is sent with the request.
+            Assert.Equal(3, body["version"]!.GetValue<int>());
             Assert.Equal("Stream data to CDF", body["data"]![0]!["taskId"]!.GetValue<string>());
             Assert.Equal("ts1", body["data"]![0]!["resources"]!["CogniteTimeseries"]!["datapoints"]![0]!["externalId"]!.GetValue<string>());
 
@@ -450,7 +455,7 @@ cdf-writer:
             server.Status = HttpStatusCode.UnprocessableEntity;
 
             await Assert.ThrowsAsync<ResponseException>(() =>
-                destination.PushCdfWriterPayload("my-integration", new[] { TaskWithDelete("t") }, CancellationToken.None));
+                destination.PushCdfWriterPayload("my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None));
         }
 
         private static CdfWriterTaskData TaskWithDelete(string? taskId, bool emptyDelete = false)
@@ -479,7 +484,34 @@ cdf-writer:
                 "has no operations"
             };
             yield return new object[] { new List<CdfWriterTaskData> { TaskWithDelete("a", emptyDelete: true) }, "has an empty operation" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("Unknown", new CdfWriterResourceOperations { Delete = new[] { Del("x") } }) }, "is not supported" };
+            // datapoints only exists on CogniteTimeseries, and CogniteAsset only accepts delete.
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteSourceSystem", new CdfWriterResourceOperations { Datapoints = new[] { Points("x", "numeric") } }) }, "does not accept the 'datapoints'" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteAsset", new CdfWriterResourceOperations { Upsert = new[] { new CdfWriterUpsertItem { ExternalId = "x" } } }) }, "does not accept the 'upsert'" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Upsert = new[] { new CdfWriterUpsertItem() } }) }, "must have an external id" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Datapoints = new[] { Points("x", "float") } }) }, "must have a type of" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Datapoints = new[] { new CdfWriterDatapointsItem { ExternalId = "x", Type = "numeric", Datapoints = new List<CdfWriterDatapoint>() } } }) }, "has no data points" };
+            // Edge deletes must be explicit, node deletes may not claim to be edges.
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("edges", new CdfWriterResourceOperations { Delete = new[] { Del("e") } }) }, "instance type 'edge'" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Delete = new[] { Del("x", "edge") } }) }, "instance type 'node'" };
         }
+
+        private static CdfWriterTaskData TaskWith(string resource, CdfWriterResourceOperations ops)
+        {
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource(resource, ops);
+            return task;
+        }
+
+        private static CdfWriterDeleteItem Del(string externalId, string? instanceType = null) =>
+            new CdfWriterDeleteItem { ExternalId = externalId, InstanceType = instanceType };
+
+        private static CdfWriterDatapointsItem Points(string externalId, string type) => new CdfWriterDatapointsItem
+        {
+            ExternalId = externalId,
+            Type = type,
+            Datapoints = new[] { new CdfWriterDatapoint { Timestamp = 1000, Value = MultiValue.Create(1.0) } },
+        };
 
         [Theory]
         [MemberData(nameof(InvalidPayloads))]
@@ -489,7 +521,7 @@ cdf-writer:
             using var p = provider;
 
             var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
-                destination.PushCdfWriterPayload("my-integration", data, CancellationToken.None));
+                destination.PushCdfWriterPayload("my-integration", 3, data, CancellationToken.None));
             Assert.Contains(expected, ex.Message, StringComparison.Ordinal);
             // Nothing is sent for an invalid request.
             Assert.Equal(0, server.Calls);

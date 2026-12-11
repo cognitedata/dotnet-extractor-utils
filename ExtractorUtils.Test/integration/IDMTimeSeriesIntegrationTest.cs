@@ -683,6 +683,16 @@ namespace ExtractorUtils.Test.Integration
 
             var allCreated = tss.externalIds.Append(newItemExtId).Append(existingGood);
 
+            // The pre-existing extractor-view series must be visible before GetOrCreate looks for it,
+            // otherwise eventual consistency makes it look missing (EDG-891).
+            await RetryUtil.RetryUntilAsync(
+                "WaitForExistingTimeSeries",
+                () => tester.DestinationWithIDM.GetTimeSeriesByIdsIgnoreErrors<CogniteExtractorTimeSeries>(
+                    new[] { Identity.Create(new InstanceIdentifier(tss.space, existingGood)) }, tester.Source.Token),
+                _pollConfig,
+                r => r.Any(),
+                tester.Source.Token);
+
             async Task<IEnumerable<SourcedNodeWrite<CogniteExtractorTimeSeries>>> createFunction(IEnumerable<InstanceIdentifier> ids)
             {
                 await Task.CompletedTask;
