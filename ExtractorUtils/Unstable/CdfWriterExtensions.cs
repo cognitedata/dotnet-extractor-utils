@@ -8,6 +8,8 @@ using Cognite.Extractor.Common;
 using Cognite.Extractor.Utils.Unstable.Configuration;
 using CogniteSdk;
 using CogniteSdk.Alpha;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cognite.Extractor.Utils.Unstable
 {
@@ -66,6 +68,12 @@ namespace Cognite.Extractor.Utils.Unstable
         /// A 422 response means an item failed validation and nothing was forwarded, and is thrown as a
         /// <see cref="ResponseException"/> like any other failing status. A 207 response is returned normally, so
         /// callers must check the result of each operation, see <see cref="GetFailures"/>.
+        ///
+        /// The HTTP client retries failing requests, but a 207 is a successful response to it. Operations that the
+        /// CDF writer reports as failed with a retryable status, see <see cref="IsRetryableStatus"/>, are therefore
+        /// retried here with <see cref="RetryUtil"/>, by sending the whole request again with the backoff of <paramref name="retries"/>. Upserts,
+        /// data points and deletes are idempotent, so this is safe. If the failures outlast the retries the last
+        /// response is returned, with the failures in it.
         /// </remarks>
         /// <param name="destination">Destination to send through</param>
         /// <param name="integrationId">External ID of the integration</param>
@@ -73,6 +81,9 @@ namespace Cognite.Extractor.Utils.Unstable
         /// Sent with every request.</param>
         /// <param name="data">Items to send, one entry per task. Task IDs must be unique within the request.</param>
         /// <param name="token">Cancellation token</param>
+        /// <param name="retries">Retry settings for failed operations. <c>MaxTries</c> is the number of attempts, 1 does
+        /// not retry. Defaults to 5 attempts, with jitter and delays of at most 5 seconds.</param>
+        /// <param name="logger">Logger to report retries to</param>
         /// <returns>The result of each CDF call made by the CDF writer</returns>
         /// <exception cref="ResponseException">If the request is rejected or fails.</exception>
         public static async Task<CdfWriterPayloadResponse> PushCdfWriterPayload(
@@ -80,7 +91,9 @@ namespace Cognite.Extractor.Utils.Unstable
             string integrationId,
             int version,
             IEnumerable<CdfWriterTaskData> data,
-            CancellationToken token)
+            CancellationToken token,
+            RetryUtilConfig? retries = null,
+            ILogger? logger = null)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -95,7 +108,40 @@ namespace Cognite.Extractor.Utils.Unstable
                 Version = version,
                 Data = tasks,
             };
-            return await destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token).ConfigureAwait(false);
+
+            retries ??= new RetryUtilConfig { UseJitter = true, MaxDelay = "5s" };
+            logger ??= NullLogger.Instance;
+            // Exceptions are not retried here, the HTTP client already retries those. Once the attempts run out,
+            // the last response is returned, so the caller sees the failures.
+            return await RetryUtil.RetryUntilAsync(
+                "cdf-writer payload",
+                () => destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token),
+                retries,
+                _ => false,
+                response =>
+                {
+                    var retryable = response.GetFailures().FirstOrDefault(f => IsRetryableStatus(f.Result.Status));
+                    if (retryable != null)
+                    {
+                        logger.LogWarning("CDF writer operation {Task}/{Resource}/{Operation} failed with status {Status}",
+                            retryable.TaskId, retryable.Resource, retryable.Operation, retryable.Result.Status);
+                    }
+                    return retryable == null;
+                },
+                logger,
+                token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Whether the status of a failed operation says that CDF was busy or unavailable, so that sending the
+        /// operation again may succeed. That is 408, 429 and 5xx. Other failures, like 400 and 409, are caused by the
+        /// data itself, and 401 and 403 by access, and are not fixed by retrying.
+        /// </summary>
+        /// <param name="status">Status of the CDF call made by the CDF writer</param>
+        /// <returns>True if the operation should be retried</returns>
+        public static bool IsRetryableStatus(int? status)
+        {
+            return status == 408 || status == 429 || status >= 500;
         }
 
         /// <summary>
