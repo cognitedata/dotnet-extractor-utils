@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Cognite.Extensions;
@@ -90,9 +91,12 @@ namespace Cognite.Extractor.Utils.Unstable
         /// removed unless this is <c>None</c>, they are never truncated. Time series properties in upserts are not
         /// checked, since their shape is decided by the mapping.</param>
         /// <param name="nanReplacement">Replacement for NaN in numeric data points, which are otherwise removed.</param>
-        /// <returns>The result of each CDF call made by the CDF writer</returns>
-        /// <exception cref="ResponseException">If the request is rejected or fails.</exception>
-        public static async Task<CdfWriterPayloadResponse> PushCdfWriterPayload(
+        /// <returns>The result of each CDF call made by the CDF writer, and the items it rejected. When validation of
+        /// the payload fails with a 422 that lists the invalid items, those are removed and the rest is sent again,
+        /// so one bad item does not fail the others.</returns>
+        /// <exception cref="ResponseException">If the request is rejected or fails in a way that is not about
+        /// listed items.</exception>
+        public static async Task<CdfWriterPushResponse> PushCdfWriterPayload(
             this CogniteDestination destination,
             string integrationId,
             int version,
@@ -111,40 +115,93 @@ namespace Cognite.Extractor.Utils.Unstable
             ValidatePayload(tasks);
 
             logger ??= NullLogger.Instance;
-            tasks = CdfWriterSanitation.Sanitize(tasks, sanitation, nanReplacement, logger);
-            if (tasks.Count == 0)
+            tasks = CdfWriterSanitation.Sanitize(tasks, sanitation, nanReplacement, logger, out var map);
+            var rejected = new List<CdfWriterRejectedItem>();
+            retries ??= new RetryUtilConfig { UseJitter = true, MaxDelay = "5s" };
+
+            // Validation lists every invalid item and forwards nothing, so one round removes them all. The limit only
+            // protects against a CDF writer that keeps finding new ones.
+            for (int round = 0; tasks.Count > 0; round++)
             {
-                // Everything was removed, so there is nothing to send.
-                return new CdfWriterPayloadResponse { Data = new List<CdfWriterTaskDataResult>() };
+                var request = new CdfWriterPayloadRequest
+                {
+                    IntegrationId = integrationId,
+                    Version = version,
+                    Data = tasks,
+                };
+
+                try
+                {
+                    // Exceptions are not retried here, the HTTP client already retries those. Once the attempts run out,
+                    // the last response is returned, so the caller sees the failures.
+                    var response = await RetryUtil.RetryUntilAsync(
+                        "cdf-writer payload",
+                        () => destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token),
+                        retries,
+                        _ => false,
+                        r =>
+                        {
+                            var retryable = r.GetFailures().FirstOrDefault(f => IsRetryableStatus(f.Result.Status));
+                            if (retryable != null)
+                            {
+                                logger.LogWarning("CDF writer operation {Task}/{Resource}/{Operation} failed with status {Status}",
+                                    retryable.TaskId, retryable.Resource, retryable.Operation, retryable.Result.Status);
+                            }
+                            return retryable == null;
+                        },
+                        logger,
+                        token).ConfigureAwait(false);
+                    return new CdfWriterPushResponse(response, rejected);
+                }
+                catch (ResponseException rex) when (rex.Code == 422 && round < MaxValidationRounds
+                    && CdfWriterSanitation.RemoveRejected(tasks, map, rex.GetValidationErrors(), rejected, logger))
+                {
+                    // The invalid items are removed, send the rest.
+                }
             }
 
-            var request = new CdfWriterPayloadRequest
-            {
-                IntegrationId = integrationId,
-                Version = version,
-                Data = tasks,
-            };
+            // Everything was removed, so there is nothing left to send.
+            return new CdfWriterPushResponse(new CdfWriterPayloadResponse { Data = new List<CdfWriterTaskDataResult>() }, rejected);
+        }
 
-            retries ??= new RetryUtilConfig { UseJitter = true, MaxDelay = "5s" };
-            // Exceptions are not retried here, the HTTP client already retries those. Once the attempts run out,
-            // the last response is returned, so the caller sees the failures.
-            return await RetryUtil.RetryUntilAsync(
-                "cdf-writer payload",
-                () => destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token),
-                retries,
-                _ => false,
-                response =>
-                {
-                    var retryable = response.GetFailures().FirstOrDefault(f => IsRetryableStatus(f.Result.Status));
-                    if (retryable != null)
-                    {
-                        logger.LogWarning("CDF writer operation {Task}/{Resource}/{Operation} failed with status {Status}",
-                            retryable.TaskId, retryable.Resource, retryable.Operation, retryable.Result.Status);
-                    }
-                    return retryable == null;
-                },
-                logger,
-                token).ConfigureAwait(false);
+        private const int MaxValidationRounds = 3;
+
+        /// <summary>
+        /// An item that the CDF writer rejected when it validated the payload. It was left out of the request, and
+        /// the rest was sent.
+        /// </summary>
+        public sealed class CdfWriterRejectedItem
+        {
+            /// <summary>Task the item belongs to.</summary>
+            public string? TaskId { get; set; }
+            /// <summary>Emitted resource, for example CogniteTimeseries.</summary>
+            public string Resource { get; set; } = "";
+            /// <summary>Operation, upsert, datapoints or delete.</summary>
+            public string Operation { get; set; } = "";
+            /// <summary>Position of the item among the items of the operation that the caller passed.</summary>
+            public int ItemIndex { get; set; }
+            /// <summary>External ID of the item.</summary>
+            public string? ExternalId { get; set; }
+            /// <summary>Why the CDF writer rejected the item.</summary>
+            public string? Reason { get; set; }
+        }
+
+        /// <summary>
+        /// The response of the CDF writer, with the items that were left out because the CDF writer rejected them.
+        /// </summary>
+        public sealed class CdfWriterPushResponse : CdfWriterPayloadResponse
+        {
+            /// <summary>
+            /// Items that failed validation, with positions in the items passed to <see cref="PushCdfWriterPayload"/>.
+            /// They were not sent. Empty if every item was accepted.
+            /// </summary>
+            public IReadOnlyList<CdfWriterRejectedItem> Rejected { get; }
+
+            internal CdfWriterPushResponse(CdfWriterPayloadResponse response, IReadOnlyList<CdfWriterRejectedItem> rejected)
+            {
+                Data = response.Data;
+                Rejected = rejected;
+            }
         }
 
         /// <summary>
@@ -302,6 +359,74 @@ namespace Cognite.Extractor.Utils.Unstable
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// One item that the CDF writer rejected when it validated a payload, from the <c>errors</c> of a 422 response.
+        /// </summary>
+        public sealed class CdfWriterValidationError
+        {
+            /// <summary>Position of the task in the request's data, if reported.</summary>
+            public int? DataIndex { get; set; }
+            /// <summary>Task the item belongs to.</summary>
+            public string? TaskId { get; set; }
+            /// <summary>Emitted resource, for example CogniteTimeseries.</summary>
+            public string? Resource { get; set; }
+            /// <summary>Operation, upsert, datapoints or delete.</summary>
+            public string? Operation { get; set; }
+            /// <summary>
+            /// Position of the item in the operation's items, as sent. If <see cref="PushCdfWriterPayload"/> removed
+            /// items while sanitizing, this is the position after that.
+            /// </summary>
+            public int? ItemIndex { get; set; }
+            /// <summary>Why the item was rejected.</summary>
+            public string? Reason { get; set; }
+        }
+
+        /// <summary>
+        /// The items that the CDF writer rejected when it validated a payload. Validation happens before anything is
+        /// forwarded to CDF, so when it fails with a 422 nothing was written, and this lists every invalid item. Entries
+        /// are read leniently, a member that is missing is null.
+        /// </summary>
+        /// <param name="exception">Exception thrown by <see cref="PushCdfWriterPayload"/></param>
+        /// <returns>The rejected items, empty if the response did not list any, for example because it is not a
+        /// validation failure.</returns>
+        public static IReadOnlyList<CdfWriterValidationError> GetValidationErrors(this ResponseException exception)
+        {
+            if (exception == null) throw new ArgumentNullException(nameof(exception));
+            var result = new List<CdfWriterValidationError>();
+            if (exception.AdditionalData == null
+                || !exception.AdditionalData.TryGetValue("errors", out var errors)
+                || errors.ValueKind != JsonValueKind.Array)
+            {
+                return result;
+            }
+
+            foreach (var error in errors.EnumerateArray())
+            {
+                if (error.ValueKind != JsonValueKind.Object) continue;
+                result.Add(new CdfWriterValidationError
+                {
+                    DataIndex = GetInt(error, "dataIndex"),
+                    TaskId = GetString(error, "taskId"),
+                    Resource = GetString(error, "resource"),
+                    Operation = GetString(error, "operation"),
+                    ItemIndex = GetInt(error, "itemIndex"),
+                    Reason = GetString(error, "reason"),
+                });
+            }
+            return result;
+        }
+
+        private static int? GetInt(JsonElement element, string name)
+        {
+            return element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var i)
+                ? i : (int?)null;
+        }
+
+        private static string? GetString(JsonElement element, string name)
+        {
+            return element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         }
 
         /// <summary>
