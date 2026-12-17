@@ -83,7 +83,13 @@ namespace Cognite.Extractor.Utils.Unstable
         /// <param name="token">Cancellation token</param>
         /// <param name="retries">Retry settings for failed operations. <c>MaxTries</c> is the number of attempts, 1 does
         /// not retry. Defaults to 5 attempts, with jitter and delays of at most 5 seconds.</param>
-        /// <param name="logger">Logger to report retries to</param>
+        /// <param name="logger">Logger to report retries and removed items to</param>
+        /// <param name="sanitation">How to handle items CDF would reject. <c>Clean</c> (default) repairs data points,
+        /// for example by clamping values to the range of CDF, and removes what can not be repaired. <c>Remove</c>
+        /// removes it all, and <c>None</c> sends the payload as it is. External ids over the CDF limit are
+        /// removed unless this is <c>None</c>, they are never truncated. Time series properties in upserts are not
+        /// checked, since their shape is decided by the mapping.</param>
+        /// <param name="nanReplacement">Replacement for NaN in numeric data points, which are otherwise removed.</param>
         /// <returns>The result of each CDF call made by the CDF writer</returns>
         /// <exception cref="ResponseException">If the request is rejected or fails.</exception>
         public static async Task<CdfWriterPayloadResponse> PushCdfWriterPayload(
@@ -93,7 +99,9 @@ namespace Cognite.Extractor.Utils.Unstable
             IEnumerable<CdfWriterTaskData> data,
             CancellationToken token,
             RetryUtilConfig? retries = null,
-            ILogger? logger = null)
+            ILogger? logger = null,
+            SanitationMode sanitation = SanitationMode.Clean,
+            double? nanReplacement = null)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -101,6 +109,14 @@ namespace Cognite.Extractor.Utils.Unstable
 
             var tasks = data.ToList();
             ValidatePayload(tasks);
+
+            logger ??= NullLogger.Instance;
+            tasks = CdfWriterSanitation.Sanitize(tasks, sanitation, nanReplacement, logger);
+            if (tasks.Count == 0)
+            {
+                // Everything was removed, so there is nothing to send.
+                return new CdfWriterPayloadResponse { Data = new List<CdfWriterTaskDataResult>() };
+            }
 
             var request = new CdfWriterPayloadRequest
             {
@@ -110,7 +126,6 @@ namespace Cognite.Extractor.Utils.Unstable
             };
 
             retries ??= new RetryUtilConfig { UseJitter = true, MaxDelay = "5s" };
-            logger ??= NullLogger.Instance;
             // Exceptions are not retried here, the HTTP client already retries those. Once the attempts run out,
             // the last response is returned, so the caller sees the failures.
             return await RetryUtil.RetryUntilAsync(

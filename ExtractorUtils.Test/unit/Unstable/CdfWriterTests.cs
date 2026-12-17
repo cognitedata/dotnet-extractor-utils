@@ -523,6 +523,163 @@ cdf-writer:
             Assert.Equal(expected, CdfWriterExtensions.IsRetryableStatus(status));
         }
 
+        private static CdfWriterTaskData TaskWithPoints(string id, string type, params CdfWriterDatapoint[] points)
+        {
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Datapoints = new[] { new CdfWriterDatapointsItem { ExternalId = id, Type = type, Datapoints = points } },
+            });
+            return task;
+        }
+
+        private static CdfWriterDatapoint Point(long ts, MultiValue? value, string? text = null, StatusCode? status = null)
+            => new CdfWriterDatapoint { Timestamp = ts, Value = value, StringValue = text, Status = status };
+
+        private static JsonArray SentPoints(SetupServer server)
+            => JsonNode.Parse(server.LastBody!)!["data"]![0]!["resources"]!["CogniteTimeseries"]!["datapoints"]![0]!["datapoints"]!.AsArray();
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadCleansNumericDatapoints()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric",
+                    Point(1000, MultiValue.Create(1.0)),
+                    Point(2000, MultiValue.Create(1e101)),
+                    Point(3000, MultiValue.Create(double.NegativeInfinity)),
+                    Point(4000, MultiValue.Create(double.NaN)),
+                    Point(5000, MultiValue.Create(2.0)),
+                    // Out of the range of CDF.
+                    Point(5000000000000L, MultiValue.Create(3.0)),
+                    // Bad points may be missing a value.
+                    Point(6000, null, status: StatusCode.Bad)),
+            }, CancellationToken.None, nanReplacement: -1);
+
+            var sent = SentPoints(server);
+            Assert.Equal(new[] { 1000L, 2000, 3000, 4000, 5000, 6000 }, sent.Select(x => x!["timestamp"]!.GetValue<long>()));
+            Assert.Equal(1e100, sent[1]!["value"]!.GetValue<double>());
+            Assert.Equal(-1e100, sent[2]!["value"]!.GetValue<double>());
+            Assert.Equal(-1, sent[3]!["value"]!.GetValue<double>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadDropsNaNWithoutReplacement()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric", Point(1000, MultiValue.Create(double.NaN)), Point(2000, MultiValue.Create(1.0))),
+            }, CancellationToken.None);
+
+            Assert.Equal(2000, Assert.Single(SentPoints(server))!["timestamp"]!.GetValue<long>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadCleansStringAndStateDatapoints()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("s", "string", Point(1000, MultiValue.Create(new string('a', 2000)))),
+            }, CancellationToken.None);
+            Assert.Equal(1023, Assert.Single(SentPoints(server))!["value"]!.GetValue<string>().Length);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("st", "state",
+                    Point(1000, MultiValue.Create(1L), new string('a', 2000)),
+                    Point(2000, MultiValue.Create(long.MaxValue)),
+                    Point(3000, MultiValue.Create(2L), "ok")),
+            }, CancellationToken.None);
+            var sent = SentPoints(server);
+            Assert.Equal(2, sent.Count);
+            // The oversized string is dropped, the state is kept.
+            Assert.Null(sent[0]!["stringValue"]);
+            Assert.Equal(1, sent[0]!["value"]!.GetValue<long>());
+            Assert.Equal("ok", sent[1]!["stringValue"]!.GetValue<string>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRemoveModeDoesNotRepair()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric", Point(1000, MultiValue.Create(1e101)), Point(2000, MultiValue.Create(1.0))),
+            }, CancellationToken.None, sanitation: SanitationMode.Remove, nanReplacement: 0);
+
+            Assert.Equal(2000, Assert.Single(SentPoints(server))!["timestamp"]!.GetValue<long>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadNoSanitation()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints(new string('x', 300), "numeric", Point(1000, MultiValue.Create(1e101))),
+            }, CancellationToken.None, sanitation: SanitationMode.None);
+
+            Assert.Equal(1, server.Calls);
+            Assert.Equal(1e101, SentPoints(server)[0]!["value"]!.GetValue<double>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadSkipsLongExternalIds()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Upsert = new[]
+                {
+                    new CdfWriterUpsertItem { ExternalId = new string('a', 255) },
+                    new CdfWriterUpsertItem { ExternalId = new string('a', 256) },
+                    // Under 255 characters, over 256 bytes.
+                    new CdfWriterUpsertItem { ExternalId = new string('\u00e5', 200) },
+                },
+            });
+            await destination.PushCdfWriterPayload("my-integration", 3, new[] { task }, CancellationToken.None);
+
+            var upserts = JsonNode.Parse(server.LastBody!)!["data"]![0]!["resources"]!["CogniteTimeseries"]!["upsert"]!.AsArray();
+            Assert.Equal(255, Assert.Single(upserts)!["externalId"]!.GetValue<string>().Length);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadSendsNothingWhenEverythingIsRemoved()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+
+            var response = await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric", Point(1000, MultiValue.Create(double.NaN))),
+            }, CancellationToken.None);
+
+            Assert.Equal(0, server.Calls);
+            Assert.Empty(response.GetFailures());
+        }
+
         [Fact]
         public async Task TestPushCdfWriterPayloadRejected()
         {
