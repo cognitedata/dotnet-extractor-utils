@@ -141,7 +141,7 @@ namespace Cognite.Extractor.Utils.Unstable
                         _ => false,
                         r =>
                         {
-                            var retryable = r.GetFailures().FirstOrDefault(f => IsRetryableStatus(f.Result.Status));
+                            var retryable = r.GetFailures().FirstOrDefault(f => f.Result != null && IsRetryableStatus(f.Result.Status));
                             if (retryable != null)
                             {
                                 logger.LogWarning("CDF writer operation {Task}/{Resource}/{Operation} failed with status {Status}",

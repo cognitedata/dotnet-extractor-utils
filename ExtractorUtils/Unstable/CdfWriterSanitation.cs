@@ -28,8 +28,10 @@ namespace Cognite.Extractor.Utils.Unstable
         public static bool IsValidExternalId(string? externalId)
         {
             if (externalId == null) return true;
-            return externalId.Length <= Sanitation.ExternalIdMax
-                && Encoding.UTF8.GetByteCount(externalId) <= Sanitation.ExternalIdMaxBytes;
+            // `UTF8.get_byte_count` is a slightly expensive operation, and since one UTF character can be at most three bytes,
+            // we use the first overly strict check to optimize performance, and the second check is the real constraint.
+            return externalId.Length <= Sanitation.ExternalIdMax / 3 ||
+                (externalId.Length <= Sanitation.ExternalIdMax && Encoding.UTF8.GetByteCount(externalId) <= Sanitation.ExternalIdMaxBytes);
         }
 
         /// <summary>
@@ -139,6 +141,7 @@ namespace Cognite.Extractor.Utils.Unstable
         /// <param name="map">Where the sent items came from</param>
         /// <param name="errors">Errors of the CDF writer, with positions in the items that were sent</param>
         /// <param name="rejected">The removed items are added to this, with their positions in the input</param>
+        /// <param name="logger">Logger to report removed items to</param>
         /// <returns>True if items were removed</returns>
         public static bool RemoveRejected(
             List<CdfWriterTaskData> tasks,
@@ -348,7 +351,7 @@ namespace Cognite.Extractor.Utils.Unstable
                         continue;
                     }
                     if (!ReferenceEquals(cleaned, point)) stats.ChangedPoints++;
-                    points.Add(cleaned);
+                    points.Add((CdfWriterDatapoint)cleaned);
                 }
                 if (points.Count == 0) continue;
                 result.Add(new CdfWriterDatapointsItem { ExternalId = item.ExternalId, Type = item.Type, Datapoints = points });
@@ -364,7 +367,7 @@ namespace Cognite.Extractor.Utils.Unstable
         /// <returns>The same point if nothing changed, a repaired copy, or null if it must be skipped</returns>
         internal static CdfWriterDatapoint? CleanPoint(string type, CdfWriterDatapoint point, bool clean, double? nanReplacement)
         {
-            if (point.Timestamp < CogniteUtils.TimestampMin || point.Timestamp > CogniteUtils.TimestampMax) return null;
+            if (point == null || point.Timestamp < CogniteUtils.TimestampMin || point.Timestamp > CogniteUtils.TimestampMax) return null;
             var bad = point.Status?.IsBad ?? false;
             var value = point.Value;
             var missing = value == null || value is MultiValue.Null;
