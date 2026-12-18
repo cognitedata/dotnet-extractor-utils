@@ -17,7 +17,7 @@
             "minItems": 1,
             "description": "Mapping definitions. `external-id` must be unique. A mapping that no binding refers to is allowed and ignored.",
             "items": {
-                "$ref": "#/$defs/mapping"
+                "$ref": "mapping"
             }
         },
         "bindings": {
@@ -91,7 +91,7 @@
                         "enum": ["CogniteTimeseries", "CogniteSourceSystem", "CogniteStateSet", "CogniteAsset", "edges"]
                     },
                     "additionalProperties": {
-                        "$ref": "#/$defs/resource"
+                        "$ref": "resource"
                     }
                 }
             },
@@ -118,7 +118,7 @@
             "required": ["parameters"],
             "properties": {
                 "parameters": {
-                    "$ref": "#/$defs/space-routing-parameters"
+                    "$ref": "space-routing-parameters"
                 },
                 "properties": {
                     "type": "string",

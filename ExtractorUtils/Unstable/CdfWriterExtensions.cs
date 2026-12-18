@@ -8,6 +8,8 @@ using Cognite.Extractor.Common;
 using Cognite.Extractor.Utils.Unstable.Configuration;
 using CogniteSdk;
 using CogniteSdk.Alpha;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cognite.Extractor.Utils.Unstable
 {
@@ -66,18 +68,32 @@ namespace Cognite.Extractor.Utils.Unstable
         /// A 422 response means an item failed validation and nothing was forwarded, and is thrown as a
         /// <see cref="ResponseException"/> like any other failing status. A 207 response is returned normally, so
         /// callers must check the result of each operation, see <see cref="GetFailures"/>.
+        ///
+        /// The HTTP client retries failing requests, but a 207 is a successful response to it. Operations that the
+        /// CDF writer reports as failed with a retryable status, see <see cref="IsRetryableStatus"/>, are therefore
+        /// retried here with <see cref="RetryUtil"/>, by sending the whole request again with the backoff of <paramref name="retries"/>. Upserts,
+        /// data points and deletes are idempotent, so this is safe. If the failures outlast the retries the last
+        /// response is returned, with the failures in it.
         /// </remarks>
         /// <param name="destination">Destination to send through</param>
         /// <param name="integrationId">External ID of the integration</param>
+        /// <param name="version">The config revision returned by setup, see <c>BaseExtractor.CdfWriterRevision</c>.
+        /// Sent with every request.</param>
         /// <param name="data">Items to send, one entry per task. Task IDs must be unique within the request.</param>
         /// <param name="token">Cancellation token</param>
+        /// <param name="retries">Retry settings for failed operations. <c>MaxTries</c> is the number of attempts, 1 does
+        /// not retry. Defaults to 5 attempts, with jitter and delays of at most 5 seconds.</param>
+        /// <param name="logger">Logger to report retries to</param>
         /// <returns>The result of each CDF call made by the CDF writer</returns>
         /// <exception cref="ResponseException">If the request is rejected or fails.</exception>
         public static async Task<CdfWriterPayloadResponse> PushCdfWriterPayload(
             this CogniteDestination destination,
             string integrationId,
+            int version,
             IEnumerable<CdfWriterTaskData> data,
-            CancellationToken token)
+            CancellationToken token,
+            RetryUtilConfig? retries = null,
+            ILogger? logger = null)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -89,9 +105,43 @@ namespace Cognite.Extractor.Utils.Unstable
             var request = new CdfWriterPayloadRequest
             {
                 IntegrationId = integrationId,
+                Version = version,
                 Data = tasks,
             };
-            return await destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token).ConfigureAwait(false);
+
+            retries ??= new RetryUtilConfig { UseJitter = true, MaxDelay = "5s" };
+            logger ??= NullLogger.Instance;
+            // Exceptions are not retried here, the HTTP client already retries those. Once the attempts run out,
+            // the last response is returned, so the caller sees the failures.
+            return await RetryUtil.RetryUntilAsync(
+                "cdf-writer payload",
+                () => destination.CogniteClient.Alpha.CdfWriter.PayloadAsync(request, token),
+                retries,
+                _ => false,
+                response =>
+                {
+                    var retryable = response.GetFailures().FirstOrDefault(f => IsRetryableStatus(f.Result.Status));
+                    if (retryable != null)
+                    {
+                        logger.LogWarning("CDF writer operation {Task}/{Resource}/{Operation} failed with status {Status}",
+                            retryable.TaskId, retryable.Resource, retryable.Operation, retryable.Result.Status);
+                    }
+                    return retryable == null;
+                },
+                logger,
+                token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Whether the status of a failed operation says that CDF was busy or unavailable, so that sending the
+        /// operation again may succeed. That is 408, 429 and 5xx. Other failures, like 400 and 409, are caused by the
+        /// data itself, and 401 and 403 by access, and are not fixed by retrying.
+        /// </summary>
+        /// <param name="status">Status of the CDF call made by the CDF writer</param>
+        /// <returns>True if the operation should be retried</returns>
+        public static bool IsRetryableStatus(int? status)
+        {
+            return status == 408 || status == 429 || status >= 500;
         }
 
         /// <summary>
@@ -116,6 +166,10 @@ namespace Cognite.Extractor.Utils.Unstable
 
                 foreach (var resource in task.Resources)
                 {
+                    if (!_resourceOperations.TryGetValue(resource.Key, out var allowed))
+                        throw new ArgumentException(
+                            $"Resource '{resource.Key}' of task '{task.TaskId}' is not supported, expected one of {string.Join(", ", _resourceOperations.Keys)}", "data");
+
                     var ops = resource.Value;
                     var counts = new[] { ops?.Upsert?.Count(), ops?.Datapoints?.Count(), ops?.Delete?.Count() };
                     if (counts.All(c => c == null))
@@ -123,6 +177,69 @@ namespace Cognite.Extractor.Utils.Unstable
                     if (counts.Any(c => c == 0))
                         throw new ArgumentException(
                             $"Resource '{resource.Key}' of task '{task.TaskId}' has an empty operation, leave operations without items as null", "data");
+
+                    var owner = $"resource '{resource.Key}' of task '{task.TaskId}'";
+                    CheckOperationAllowed(allowed, "upsert", ops!.Upsert != null, owner);
+                    CheckOperationAllowed(allowed, "datapoints", ops.Datapoints != null, owner);
+                    CheckOperationAllowed(allowed, "delete", ops.Delete != null, owner);
+                    ValidateItems(resource.Key, ops, owner);
+                }
+            }
+        }
+
+        // The operations each emitted resource accepts, from the payload endpoint's spaceRouting input contract.
+        private static readonly Dictionary<string, string[]> _resourceOperations = new Dictionary<string, string[]>
+        {
+            ["CogniteTimeseries"] = new[] { "upsert", "datapoints", "delete" },
+            ["CogniteSourceSystem"] = new[] { "upsert", "delete" },
+            ["CogniteStateSet"] = new[] { "upsert", "delete" },
+            ["CogniteAsset"] = new[] { "delete" },
+            ["edges"] = new[] { "delete" },
+        };
+
+        private static readonly string[] _datapointTypes = { "numeric", "string", "state" };
+
+        private static void CheckOperationAllowed(string[] allowed, string operation, bool present, string owner)
+        {
+            if (present && !allowed.Contains(operation))
+                throw new ArgumentException($"The {owner} does not accept the '{operation}' operation, it accepts {string.Join(", ", allowed)}", "data");
+        }
+
+        /// <summary>
+        /// Check the items of one resource against the item schemas of the payload endpoint.
+        /// </summary>
+        private static void ValidateItems(string resource, CdfWriterResourceOperations ops, string owner)
+        {
+            foreach (var item in ops.Upsert ?? Enumerable.Empty<CdfWriterUpsertItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every upsert item of the {owner} must have an external id", "data");
+            }
+
+            foreach (var item in ops.Datapoints ?? Enumerable.Empty<CdfWriterDatapointsItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every datapoints item of the {owner} must have an external id", "data");
+                if (item.Type == null || !_datapointTypes.Contains(item.Type))
+                    throw new ArgumentException(
+                        $"Datapoints item '{item.ExternalId}' of the {owner} must have a type of {string.Join(", ", _datapointTypes)}", "data");
+                if (item.Datapoints == null || !item.Datapoints.Any())
+                    throw new ArgumentException($"Datapoints item '{item.ExternalId}' of the {owner} has no data points", "data");
+            }
+
+            foreach (var item in ops.Delete ?? Enumerable.Empty<CdfWriterDeleteItem>())
+            {
+                if (item == null || string.IsNullOrWhiteSpace(item.ExternalId))
+                    throw new ArgumentException($"Every delete item of the {owner} must have an external id", "data");
+                // Edge deletes must say so, every other resource deletes nodes, where the type may be omitted.
+                if (resource == "edges")
+                {
+                    if (item.InstanceType != "edge")
+                        throw new ArgumentException($"Delete item '{item.ExternalId}' of the {owner} must have instance type 'edge'", "data");
+                }
+                else if (item.InstanceType != null && item.InstanceType != "node")
+                {
+                    throw new ArgumentException($"Delete item '{item.ExternalId}' of the {owner} must have instance type 'node' or none", "data");
                 }
             }
         }

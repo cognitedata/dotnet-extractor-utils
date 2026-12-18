@@ -267,6 +267,8 @@ cdf-writer:
             public string? LastBody { get; private set; }
             public int Calls { get; private set; }
             public string? Body { get; set; }
+            /// <summary>Bodies to answer the next calls with, in order, before falling back to <see cref="Body"/>.</summary>
+            public Queue<string> Bodies { get; } = new Queue<string>();
 
             public async Task<HttpResponseMessage> Send(HttpRequestMessage message, CancellationToken token)
             {
@@ -282,6 +284,10 @@ cdf-writer:
                 Calls++;
                 LastUrl = uri;
                 LastBody = await message.Content!.ReadAsStringAsync(token);
+                if (Bodies.Count > 0) Body = Bodies.Dequeue();
+                var responseBody = Body ?? (Status == HttpStatusCode.OK
+                    ? "{\"integrationId\":\"my-integration\",\"version\":3}"
+                    : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}");
                 return new HttpResponseMessage
                 {
                     StatusCode = Status,
@@ -425,12 +431,14 @@ cdf-writer:
                     }
                 },
             });
-            var response = await destination.PushCdfWriterPayload("my-integration", new[] { task }, CancellationToken.None);
+            var response = await destination.PushCdfWriterPayload("my-integration", 3, new[] { task }, CancellationToken.None);
 
             Assert.Equal(1, server.Calls);
             Assert.EndsWith("/cdfwriter/payload", server.LastUrl, StringComparison.Ordinal);
             var body = JsonNode.Parse(server.LastBody!)!;
             Assert.Equal("my-integration", body["integrationId"]!.GetValue<string>());
+            // The config revision from setup is sent with the request.
+            Assert.Equal(3, body["version"]!.GetValue<int>());
             Assert.Equal("Stream data to CDF", body["data"]![0]!["taskId"]!.GetValue<string>());
             Assert.Equal("ts1", body["data"]![0]!["resources"]!["CogniteTimeseries"]!["datapoints"]![0]!["externalId"]!.GetValue<string>());
 
@@ -442,6 +450,79 @@ cdf-writer:
             Assert.Equal(409, failure.Result.Status);
         }
 
+        private static string PayloadResult(int status)
+        {
+            return @"{""data"":[{""taskId"":""t"",""resources"":{""CogniteTimeseries"":{""delete"":{""status"":" + status + "}}}}]}";
+        }
+
+        // Four attempts, that is the first call and three retries.
+        private static readonly RetryUtilConfig _fastRetries =
+            new RetryUtilConfig { MaxTries = 4, InitialDelay = "1ms", MaxDelay = "10ms" };
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRetriesRetryableFailures()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Bodies.Enqueue(PayloadResult(503));
+            server.Bodies.Enqueue(PayloadResult(429));
+            server.Bodies.Enqueue(PayloadResult(200));
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, _fastRetries);
+
+            Assert.Equal(3, server.Calls);
+            Assert.Empty(response.GetFailures());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadReturnsFailuresWhenRetriesRunOut()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(503);
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, _fastRetries);
+
+            // The first call and three retries.
+            Assert.Equal(4, server.Calls);
+            Assert.Equal(503, Assert.Single(response.GetFailures()).Result.Status);
+        }
+
+        [Theory]
+        [InlineData(400)]
+        [InlineData(401)]
+        [InlineData(404)]
+        [InlineData(409)]
+        public async Task TestPushCdfWriterPayloadDoesNotRetryOtherFailures(int status)
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(status);
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, _fastRetries);
+
+            Assert.Equal(1, server.Calls);
+            Assert.Equal(status, Assert.Single(response.GetFailures()).Result.Status);
+        }
+
+        [Theory]
+        [InlineData(408, true)]
+        [InlineData(429, true)]
+        [InlineData(500, true)]
+        [InlineData(503, true)]
+        [InlineData(400, false)]
+        [InlineData(403, false)]
+        [InlineData(409, false)]
+        [InlineData(200, false)]
+        [InlineData(null, false)]
+        public void TestIsRetryableStatus(int? status, bool expected)
+        {
+            Assert.Equal(expected, CdfWriterExtensions.IsRetryableStatus(status));
+        }
+
         [Fact]
         public async Task TestPushCdfWriterPayloadRejected()
         {
@@ -450,7 +531,7 @@ cdf-writer:
             server.Status = HttpStatusCode.UnprocessableEntity;
 
             await Assert.ThrowsAsync<ResponseException>(() =>
-                destination.PushCdfWriterPayload("my-integration", new[] { TaskWithDelete("t") }, CancellationToken.None));
+                destination.PushCdfWriterPayload("my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None));
         }
 
         private static CdfWriterTaskData TaskWithDelete(string? taskId, bool emptyDelete = false)
@@ -479,7 +560,34 @@ cdf-writer:
                 "has no operations"
             };
             yield return new object[] { new List<CdfWriterTaskData> { TaskWithDelete("a", emptyDelete: true) }, "has an empty operation" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("Unknown", new CdfWriterResourceOperations { Delete = new[] { Del("x") } }) }, "is not supported" };
+            // datapoints only exists on CogniteTimeseries, and CogniteAsset only accepts delete.
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteSourceSystem", new CdfWriterResourceOperations { Datapoints = new[] { Points("x", "numeric") } }) }, "does not accept the 'datapoints'" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteAsset", new CdfWriterResourceOperations { Upsert = new[] { new CdfWriterUpsertItem { ExternalId = "x" } } }) }, "does not accept the 'upsert'" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Upsert = new[] { new CdfWriterUpsertItem() } }) }, "must have an external id" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Datapoints = new[] { Points("x", "float") } }) }, "must have a type of" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Datapoints = new[] { new CdfWriterDatapointsItem { ExternalId = "x", Type = "numeric", Datapoints = new List<CdfWriterDatapoint>() } } }) }, "has no data points" };
+            // Edge deletes must be explicit, node deletes may not claim to be edges.
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("edges", new CdfWriterResourceOperations { Delete = new[] { Del("e") } }) }, "instance type 'edge'" };
+            yield return new object[] { new List<CdfWriterTaskData> { TaskWith("CogniteTimeseries", new CdfWriterResourceOperations { Delete = new[] { Del("x", "edge") } }) }, "instance type 'node'" };
         }
+
+        private static CdfWriterTaskData TaskWith(string resource, CdfWriterResourceOperations ops)
+        {
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource(resource, ops);
+            return task;
+        }
+
+        private static CdfWriterDeleteItem Del(string externalId, string? instanceType = null) =>
+            new CdfWriterDeleteItem { ExternalId = externalId, InstanceType = instanceType };
+
+        private static CdfWriterDatapointsItem Points(string externalId, string type) => new CdfWriterDatapointsItem
+        {
+            ExternalId = externalId,
+            Type = type,
+            Datapoints = new[] { new CdfWriterDatapoint { Timestamp = 1000, Value = MultiValue.Create(1.0) } },
+        };
 
         [Theory]
         [MemberData(nameof(InvalidPayloads))]
@@ -489,7 +597,7 @@ cdf-writer:
             using var p = provider;
 
             var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
-                destination.PushCdfWriterPayload("my-integration", data, CancellationToken.None));
+                destination.PushCdfWriterPayload("my-integration", 3, data, CancellationToken.None));
             Assert.Contains(expected, ex.Message, StringComparison.Ordinal);
             // Nothing is sent for an invalid request.
             Assert.Equal(0, server.Calls);
