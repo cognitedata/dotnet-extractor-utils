@@ -269,6 +269,8 @@ cdf-writer:
             public string? Body { get; set; }
             /// <summary>Bodies to answer the next calls with, in order, before falling back to <see cref="Body"/>.</summary>
             public Queue<string> Bodies { get; } = new Queue<string>();
+            /// <summary>Statuses to answer the next calls with, in order, before falling back to <see cref="Status"/>.</summary>
+            public Queue<HttpStatusCode> Statuses { get; } = new Queue<HttpStatusCode>();
 
             public async Task<HttpResponseMessage> Send(HttpRequestMessage message, CancellationToken token)
             {
@@ -285,16 +287,14 @@ cdf-writer:
                 LastUrl = uri;
                 LastBody = await message.Content!.ReadAsStringAsync(token);
                 if (Bodies.Count > 0) Body = Bodies.Dequeue();
-                var responseBody = Body ?? (Status == HttpStatusCode.OK
+                var status = Statuses.Count > 0 ? Statuses.Dequeue() : Status;
+                var responseBody = Body ?? (status == HttpStatusCode.OK
                     ? "{\"integrationId\":\"my-integration\",\"version\":3}"
-                    : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}");
+                    : "{\"error\":{\"code\":" + (int)status + ",\"message\":\"test failure\"}}");
                 return new HttpResponseMessage
                 {
-                    StatusCode = Status,
-                    Content = new StringContent(Status == HttpStatusCode.OK
-                        ? Body ?? "{\"integrationId\":\"my-integration\",\"version\":3}"
-                        : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}",
-                        System.Text.Encoding.UTF8, "application/json"),
+                    StatusCode = status,
+                    Content = new StringContent(responseBody, System.Text.Encoding.UTF8, "application/json"),
                 };
             }
         }
@@ -521,6 +521,300 @@ cdf-writer:
         public void TestIsRetryableStatus(int? status, bool expected)
         {
             Assert.Equal(expected, CdfWriterExtensions.IsRetryableStatus(status));
+        }
+
+        private static CdfWriterTaskData TaskWithPoints(string id, string type, params CdfWriterDatapoint[] points)
+        {
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Datapoints = new[] { new CdfWriterDatapointsItem { ExternalId = id, Type = type, Datapoints = points } },
+            });
+            return task;
+        }
+
+        private static CdfWriterDatapoint Point(long ts, MultiValue? value, string? text = null, StatusCode? status = null)
+            => new CdfWriterDatapoint { Timestamp = ts, Value = value, StringValue = text, Status = status };
+
+        private static JsonArray SentPoints(SetupServer server)
+            => JsonNode.Parse(server.LastBody!)!["data"]![0]!["resources"]!["CogniteTimeseries"]!["datapoints"]![0]!["datapoints"]!.AsArray();
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadCleansNumericDatapoints()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric",
+                    Point(1000, MultiValue.Create(1.0)),
+                    Point(2000, MultiValue.Create(1e101)),
+                    Point(3000, MultiValue.Create(double.NegativeInfinity)),
+                    Point(4000, MultiValue.Create(double.NaN)),
+                    Point(5000, MultiValue.Create(2.0)),
+                    // Out of the range of CDF.
+                    Point(5000000000000L, MultiValue.Create(3.0)),
+                    // Bad points may be missing a value.
+                    Point(6000, null, status: StatusCode.Bad)),
+            }, CancellationToken.None, nanReplacement: -1);
+
+            var sent = SentPoints(server);
+            Assert.Equal(new[] { 1000L, 2000, 3000, 4000, 5000, 6000 }, sent.Select(x => x!["timestamp"]!.GetValue<long>()));
+            Assert.Equal(1e100, sent[1]!["value"]!.GetValue<double>());
+            Assert.Equal(-1e100, sent[2]!["value"]!.GetValue<double>());
+            Assert.Equal(-1, sent[3]!["value"]!.GetValue<double>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadDropsNaNWithoutReplacement()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric", Point(1000, MultiValue.Create(double.NaN)), Point(2000, MultiValue.Create(1.0))),
+            }, CancellationToken.None);
+
+            Assert.Equal(2000, Assert.Single(SentPoints(server))!["timestamp"]!.GetValue<long>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadCleansStringAndStateDatapoints()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("s", "string", Point(1000, MultiValue.Create(new string('a', 2000)))),
+            }, CancellationToken.None);
+            Assert.Equal(1023, Assert.Single(SentPoints(server))!["value"]!.GetValue<string>().Length);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("st", "state",
+                    Point(1000, MultiValue.Create(1L), new string('a', 2000)),
+                    Point(2000, MultiValue.Create(long.MaxValue)),
+                    Point(3000, MultiValue.Create(2L), "ok")),
+            }, CancellationToken.None);
+            var sent = SentPoints(server);
+            Assert.Equal(2, sent.Count);
+            // The oversized string is dropped, the state is kept.
+            Assert.Null(sent[0]!["stringValue"]);
+            Assert.Equal(1, sent[0]!["value"]!.GetValue<long>());
+            Assert.Equal("ok", sent[1]!["stringValue"]!.GetValue<string>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRemoveModeDoesNotRepair()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric", Point(1000, MultiValue.Create(1e101)), Point(2000, MultiValue.Create(1.0))),
+            }, CancellationToken.None, sanitation: SanitationMode.Remove, nanReplacement: 0);
+
+            Assert.Equal(2000, Assert.Single(SentPoints(server))!["timestamp"]!.GetValue<long>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadNoSanitation()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints(new string('x', 300), "numeric", Point(1000, MultiValue.Create(1e101))),
+            }, CancellationToken.None, sanitation: SanitationMode.None);
+
+            Assert.Equal(1, server.Calls);
+            Assert.Equal(1e101, SentPoints(server)[0]!["value"]!.GetValue<double>());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadSkipsLongExternalIds()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Upsert = new[]
+                {
+                    new CdfWriterUpsertItem { ExternalId = new string('a', 255) },
+                    new CdfWriterUpsertItem { ExternalId = new string('a', 256) },
+                    // Under 255 characters, over 256 bytes.
+                    new CdfWriterUpsertItem { ExternalId = new string('\u00e5', 200) },
+                },
+            });
+            await destination.PushCdfWriterPayload("my-integration", 3, new[] { task }, CancellationToken.None);
+
+            var upserts = JsonNode.Parse(server.LastBody!)!["data"]![0]!["resources"]!["CogniteTimeseries"]!["upsert"]!.AsArray();
+            Assert.Equal(255, Assert.Single(upserts)!["externalId"]!.GetValue<string>().Length);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadSendsNothingWhenEverythingIsRemoved()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+
+            var response = await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("ts", "numeric", Point(1000, MultiValue.Create(double.NaN))),
+            }, CancellationToken.None);
+
+            Assert.Equal(0, server.Calls);
+            Assert.Empty(response.GetFailures());
+        }
+
+        private static CdfWriterTaskData TaskWithUpserts(params string[] ids)
+        {
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Upsert = ids.Select(id => new CdfWriterUpsertItem { ExternalId = id }).ToList(),
+            });
+            return task;
+        }
+
+        private static string ValidationFailureAt(params (int Index, string Reason)[] errors)
+        {
+            var list = string.Join(",", errors.Select(e =>
+                @"{""dataIndex"":0,""taskId"":""t"",""resource"":""CogniteTimeseries"",""operation"":""upsert"",""itemIndex"":" + e.Index + @",""reason"":""" + e.Reason + @"""}"));
+            return @"{""error"":{""code"":422,""message"":""payload validation failed"",""errors"":[" + list + "]}}";
+        }
+
+        private static string[] SentUpserts(string body)
+            => JsonNode.Parse(body)!["data"]![0]!["resources"]!["CogniteTimeseries"]!["upsert"]!.AsArray()
+                .Select(x => x!["externalId"]!.GetValue<string>()).ToArray();
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRemovesRejectedItemsAndResends()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Statuses.Enqueue(HttpStatusCode.UnprocessableEntity);
+            server.Bodies.Enqueue(ValidationFailureAt((1, "bad type `numeric0`"), (3, "bad type `numeic`")));
+            server.Bodies.Enqueue(PayloadResult(200));
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithUpserts("a", "b", "c", "d") }, CancellationToken.None, _fastRetries);
+
+            Assert.Equal(2, server.Calls);
+            Assert.Equal(new[] { "a", "c" }, SentUpserts(server.LastBody!));
+            Assert.Empty(response.GetFailures());
+            Assert.Equal(new[] { 1, 3 }, response.Rejected.Select(r => r.ItemIndex));
+            Assert.Equal(new[] { "b", "d" }, response.Rejected.Select(r => r.ExternalId));
+            Assert.Equal("upsert", response.Rejected[0].Operation);
+            Assert.Contains("numeric0", response.Rejected[0].Reason, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRejectedItemsAreReportedByInputPosition()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            // The first item is removed by sanitation, so the CDF writer counts the item at input position 2 as 1.
+            server.Statuses.Enqueue(HttpStatusCode.UnprocessableEntity);
+            server.Bodies.Enqueue(ValidationFailureAt((1, "bad")));
+            server.Bodies.Enqueue(PayloadResult(200));
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithUpserts(new string('x', 300), "ok", "bad") }, CancellationToken.None, _fastRetries);
+
+            Assert.Equal(new[] { "ok" }, SentUpserts(server.LastBody!));
+            var rejected = Assert.Single(response.Rejected);
+            Assert.Equal(2, rejected.ItemIndex);
+            Assert.Equal("bad", rejected.ExternalId);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadSendsNothingWhenEveryItemIsRejected()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Status = HttpStatusCode.UnprocessableEntity;
+            server.Body = ValidationFailureAt((0, "bad"));
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithUpserts("a") }, CancellationToken.None, _fastRetries);
+
+            Assert.Equal(1, server.Calls);
+            Assert.Single(response.Rejected);
+            Assert.Empty(response.GetFailures());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadDoesNotChangeTheInput()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Statuses.Enqueue(HttpStatusCode.UnprocessableEntity);
+            server.Bodies.Enqueue(ValidationFailureAt((0, "bad")));
+            server.Bodies.Enqueue(PayloadResult(200));
+            var task = TaskWithUpserts("a", "b");
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[] { task }, CancellationToken.None, _fastRetries,
+                sanitation: SanitationMode.None);
+
+            Assert.Equal(2, task.Resources!["CogniteTimeseries"].Upsert!.Count());
+        }
+
+        private const string ValidationFailure = @"{""error"":{""code"":422,""message"":""payload validation failed"",""errors"":[
+            {""dataIndex"":0,""taskId"":""t"",""resource"":""CogniteTimeseries"",""operation"":""upsert"",""itemIndex"":2,""reason"":""properties.type: unknown enum value `numeric0`""},
+            {""dataIndex"":0,""taskId"":""t"",""resource"":""CogniteTimeseries"",""operation"":""upsert"",""itemIndex"":4,""reason"":""properties.type: unknown enum value `numeic`""}]}}";
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadValidationErrors()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Status = HttpStatusCode.UnprocessableEntity;
+            server.Body = ValidationFailure;
+
+            var ex = await Assert.ThrowsAsync<ResponseException>(() => destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, _fastRetries));
+
+            Assert.Equal(422, ex.Code);
+            var errors = ex.GetValidationErrors();
+            Assert.Equal(2, errors.Count);
+            Assert.Equal(0, errors[0].DataIndex);
+            Assert.Equal("t", errors[0].TaskId);
+            Assert.Equal("CogniteTimeseries", errors[0].Resource);
+            Assert.Equal("upsert", errors[0].Operation);
+            Assert.Equal(new int?[] { 2, 4 }, errors.Select(e => e.ItemIndex));
+            Assert.Contains("numeric0", errors[0].Reason, StringComparison.Ordinal);
+            // The positions of the errors are outside the request, so no item is removed and nothing is sent again.
+            Assert.Equal(1, server.Calls);
+        }
+
+        [Fact]
+        public void TestGetValidationErrorsWithoutErrors()
+        {
+            Assert.Empty(new ResponseException("failed").GetValidationErrors());
+            var ex = new ResponseException("failed")
+            {
+                AdditionalData = new Dictionary<string, System.Text.Json.JsonElement>()
+            };
+            ex.AdditionalData["errors"] = System.Text.Json.JsonDocument.Parse("\"not a list\"").RootElement;
+            Assert.Empty(ex.GetValidationErrors());
+            ex.AdditionalData["errors"] = System.Text.Json.JsonDocument.Parse("[1, {\"itemIndex\": \"x\", \"reason\": \"r\"}]").RootElement;
+            var error = Assert.Single(ex.GetValidationErrors());
+            Assert.Null(error.ItemIndex);
+            Assert.Equal("r", error.Reason);
         }
 
         [Fact]
