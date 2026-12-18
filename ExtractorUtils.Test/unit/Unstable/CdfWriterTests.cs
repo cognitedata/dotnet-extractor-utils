@@ -805,7 +805,10 @@ cdf-writer:
         public void TestGetValidationErrorsWithoutErrors()
         {
             Assert.Empty(new ResponseException("failed").GetValidationErrors());
-            var ex = new ResponseException("failed");
+            var ex = new ResponseException("failed")
+            {
+                AdditionalData = new Dictionary<string, System.Text.Json.JsonElement>()
+            };
             ex.AdditionalData["errors"] = System.Text.Json.JsonDocument.Parse("\"not a list\"").RootElement;
             Assert.Empty(ex.GetValidationErrors());
             ex.AdditionalData["errors"] = System.Text.Json.JsonDocument.Parse("[1, {\"itemIndex\": \"x\", \"reason\": \"r\"}]").RootElement;
