@@ -736,9 +736,91 @@ cdf-writer:
                 "my-integration", 3, new[] { TaskWithUpserts(new string('x', 300), "ok", "bad") }, CancellationToken.None, _fastRetries);
 
             Assert.Equal(new[] { "ok" }, SentUpserts(server.LastBody!));
+            // The long external id is reported as removed by the sanitation, at its input position.
+            Assert.Equal(new[] { 0, 2 }, response.Rejected.Select(r => r.ItemIndex));
+            Assert.Equal("bad", response.Rejected[1].ExternalId);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRemapsResultIndexesToInput()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            // The first input item is removed by sanitation, so Charon reports input item 2 as 1.
+            server.Body = @"{""data"":[{""taskId"":""t"",""resources"":{""CogniteTimeseries"":{""upsert"":{""status"":200,"
+                + @"""typeMismatches"":[{""itemIndex"":1,""space"":""s"",""externalId"":""c"",""requestedType"":""string"",""storedType"":""numeric""}],"
+                + @"""placementConflicts"":[{""itemIndex"":0,""externalId"":""b"",""recordedSpace"":""a"",""evaluatedSpace"":""b""}]}}}}]}";
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithUpserts(new string('x', 300), "b", "c") }, CancellationToken.None);
+
+            var result = response.Data!.First().Resources!["CogniteTimeseries"]["upsert"];
+            Assert.Equal(2, Assert.Single(result.TypeMismatches!).ItemIndex);
+            Assert.Equal(1, Assert.Single(result.PlacementConflicts!).ItemIndex);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadReportsItemsRemovedBySanitation()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            var response = await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("nan", "numeric", Point(1000, MultiValue.Create(double.NaN))),
+            }, CancellationToken.None);
+
+            Assert.Equal(0, server.Calls);
             var rejected = Assert.Single(response.Rejected);
-            Assert.Equal(2, rejected.ItemIndex);
-            Assert.Equal("bad", rejected.ExternalId);
+            Assert.Equal("nan", rejected.ExternalId);
+            Assert.Equal("datapoints", rejected.Operation);
+            Assert.Equal(0, rejected.ItemIndex);
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRemovesDatapointsOfRejectedUpsert()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Statuses.Enqueue(HttpStatusCode.UnprocessableEntity);
+            server.Bodies.Enqueue(ValidationFailureAt((0, "bad")));
+            server.Bodies.Enqueue(PayloadResult(200));
+
+            var task = new CdfWriterTaskData { TaskId = "t" };
+            task.AddResource("CogniteTimeseries", new CdfWriterResourceOperations
+            {
+                Upsert = new[] { new CdfWriterUpsertItem { ExternalId = "a" }, new CdfWriterUpsertItem { ExternalId = "b" } }.ToList(),
+                Datapoints = new[]
+                {
+                    new CdfWriterDatapointsItem { ExternalId = "a", Type = "numeric", Datapoints = new[] { Point(1000, MultiValue.Create(1.0)) } },
+                    new CdfWriterDatapointsItem { ExternalId = "b", Type = "numeric", Datapoints = new[] { Point(1000, MultiValue.Create(1.0)) } },
+                },
+            });
+            var response = await destination.PushCdfWriterPayload("my-integration", 3, new[] { task }, CancellationToken.None, _fastRetries);
+
+            var resource = JsonNode.Parse(server.LastBody!)!["data"]![0]!["resources"]!["CogniteTimeseries"]!;
+            Assert.Equal("b", Assert.Single(resource["upsert"]!.AsArray())!["externalId"]!.GetValue<string>());
+            Assert.Equal("b", Assert.Single(resource["datapoints"]!.AsArray())!["externalId"]!.GetValue<string>());
+            Assert.Equal(new[] { "upsert", "datapoints" }, response.Rejected.Select(r => r.Operation));
+            Assert.All(response.Rejected, r => Assert.Equal("a", r.ExternalId));
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadAcceptsIntegralDoubleStates()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(200);
+
+            await destination.PushCdfWriterPayload("my-integration", 3, new[]
+            {
+                TaskWithPoints("st", "state", Point(1000, MultiValue.Create(2.0)), Point(2000, MultiValue.Create(2.5))),
+            }, CancellationToken.None);
+
+            var sent = Assert.Single(SentPoints(server))!;
+            Assert.Equal(1000, sent["timestamp"]!.GetValue<long>());
+            Assert.Equal(2, sent["value"]!.GetValue<long>());
         }
 
         [Fact]

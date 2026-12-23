@@ -45,6 +45,8 @@ namespace Cognite.Extractor.Utils.Unstable
         /// <param name="logger">Logger to report removed items to</param>
         /// <returns>Copies of the tasks that can be sent. Items, resources and tasks that end up empty are left out,
         /// so this is empty if nothing is left. The copies can be changed without changing the input.</returns>
+        /// <param name="rejected">Items removed by the sanitation are added to this, with their positions in the input
+        /// and the reason, so that the caller can see data that was not sent.</param>
         /// <param name="map">Where each sent item came from, so that positions the CDF writer reports can be
         /// translated back to the input.</param>
         public static List<CdfWriterTaskData> Sanitize(
@@ -52,6 +54,7 @@ namespace Cognite.Extractor.Utils.Unstable
             SanitationMode mode,
             double? nanReplacement,
             ILogger logger,
+            List<CdfWriterRejectedItem> rejected,
             out IndexMap map)
         {
             if (mode == SanitationMode.None)
@@ -60,7 +63,7 @@ namespace Cognite.Extractor.Utils.Unstable
                 return tasks.Select(Copy).ToList();
             }
             var clean = mode == SanitationMode.Clean;
-            var stats = new Stats();
+            var stats = new Stats(rejected);
             var indexes = new IndexMap();
 
             var result = new List<CdfWriterTaskData>();
@@ -70,9 +73,9 @@ namespace Cognite.Extractor.Utils.Unstable
                 foreach (var resource in task.Resources!)
                 {
                     var ops = resource.Value;
-                    var upsert = FilterIds(ops.Upsert, i => i.ExternalId, stats, out var upsertFrom);
-                    var delete = FilterIds(ops.Delete, i => i.ExternalId, stats, out var deleteFrom);
-                    var datapoints = SanitizeDatapoints(ops.Datapoints, clean, nanReplacement, stats, out var datapointsFrom);
+                    var upsert = FilterIds(ops.Upsert, i => i.ExternalId, stats, (task.TaskId!, resource.Key, "upsert"), out var upsertFrom);
+                    var delete = FilterIds(ops.Delete, i => i.ExternalId, stats, (task.TaskId!, resource.Key, "delete"), out var deleteFrom);
+                    var datapoints = SanitizeDatapoints(ops.Datapoints, clean, nanReplacement, stats, (task.TaskId!, resource.Key, "datapoints"), out var datapointsFrom);
                     if (upsert == null && delete == null && datapoints == null) continue;
                     sanitized.AddResource(resource.Key, new CdfWriterResourceOperations
                     {
@@ -151,27 +154,59 @@ namespace Cognite.Extractor.Utils.Unstable
             ILogger logger)
         {
             if (errors.Count == 0) return false;
+            var byId = new Dictionary<string, CdfWriterTaskData>();
+            foreach (var t in tasks) byId[t.TaskId!] = t;
+            // Items are materialised once per operation, copying them for every error is quadratic.
+            var itemCache = new Dictionary<(string Task, string Resource, string Operation), List<object>?>();
+            List<object>? Items(string taskId, string resource, string operation, CdfWriterResourceOperations ops)
+            {
+                var k = (taskId, resource, operation);
+                if (!itemCache.TryGetValue(k, out var list)) itemCache[k] = list = ItemsOf(ops, operation);
+                return list;
+            }
+
             var removals = new Dictionary<(string Task, string Resource, string Operation), Dictionary<int, string>>();
             foreach (var error in errors)
             {
-                var task = tasks.FirstOrDefault(t => t.TaskId == error.TaskId);
-                if (task?.Resources == null || error.Resource == null || error.Operation == null || error.ItemIndex == null) return false;
+                if (error.TaskId == null || !byId.TryGetValue(error.TaskId, out var task)) return false;
+                if (task.Resources == null || error.Resource == null || error.Operation == null || error.ItemIndex == null) return false;
                 if (!task.Resources.TryGetValue(error.Resource, out var ops)) return false;
-                var items = ItemsOf(ops, error.Operation);
+                var items = Items(error.TaskId, error.Resource, error.Operation, ops);
                 if (items == null || error.ItemIndex < 0 || error.ItemIndex >= items.Count) return false;
 
-                var key = (error.TaskId!, error.Resource, error.Operation);
+                var key = (error.TaskId, error.Resource, error.Operation);
                 if (!removals.TryGetValue(key, out var indexes)) removals[key] = indexes = new Dictionary<int, string>();
                 var index = error.ItemIndex.Value;
                 indexes[index] = indexes.TryGetValue(index, out var existing) ? $"{existing}; {error.Reason}" : error.Reason ?? "";
+            }
+
+            // Data points of a series whose upsert was rejected are removed too, since the series is not created
+            // and CDF would fail the data points for it.
+            foreach (var removal in removals.Where(r => r.Key.Operation == "upsert").ToList())
+            {
+                var (taskId, resource, _) = removal.Key;
+                var ops = byId[taskId].Resources![resource];
+                var upserts = Items(taskId, resource, "upsert", ops)!;
+                var points = Items(taskId, resource, "datapoints", ops);
+                if (points == null) continue;
+                var ids = new HashSet<string>(removal.Value.Keys.Select(i => ExternalIdOf(upserts[i])).OfType<string>());
+                if (ids.Count == 0) continue;
+                var pointKey = (taskId, resource, "datapoints");
+                if (!removals.TryGetValue(pointKey, out var pointIndexes)) removals[pointKey] = pointIndexes = new Dictionary<int, string>();
+                for (int i = 0; i < points.Count; i++)
+                {
+                    var id = ExternalIdOf(points[i]);
+                    if (id != null && ids.Contains(id) && !pointIndexes.ContainsKey(i))
+                        pointIndexes[i] = "The upsert of the same external id was rejected, so the data points were not sent";
+                }
             }
 
             var added = new List<CdfWriterRejectedItem>();
             foreach (var removal in removals)
             {
                 var (taskId, resource, operation) = removal.Key;
-                var ops = tasks.First(t => t.TaskId == taskId).Resources![resource];
-                var items = ItemsOf(ops, operation)!;
+                var ops = byId[taskId].Resources![resource];
+                var items = Items(taskId, resource, operation, ops)!;
                 foreach (var entry in removal.Value.OrderBy(e => e.Key))
                 {
                     added.Add(new CdfWriterRejectedItem
@@ -211,6 +246,39 @@ namespace Cognite.Extractor.Utils.Unstable
                 "For example item {Index} '{Id}' of {Task}/{Resource}/{Operation}: {Reason}",
                 added.Count, first.ItemIndex, first.ExternalId, first.TaskId, first.Resource, first.Operation, first.Reason);
             return true;
+        }
+
+        /// <summary>
+        /// Translate the item positions that Charon reports in operation results, which count the items that were
+        /// sent, to the positions in the items the caller passed.
+        /// </summary>
+        public static void RemapResultIndexes(CdfWriterPayloadResponse response, IndexMap map)
+        {
+            foreach (var task in response.Data ?? Enumerable.Empty<CdfWriterTaskDataResult>())
+            {
+                if (task.TaskId == null || task.Resources == null) continue;
+                foreach (var resource in task.Resources)
+                {
+                    foreach (var op in resource.Value)
+                    {
+                        var result = op.Value;
+                        if (result == null) continue;
+                        int Remap(int sent) => map.Original(task.TaskId, resource.Key, op.Key, sent) ?? -1;
+                        if (result.TypeMismatches != null)
+                        {
+                            var list = result.TypeMismatches.ToList();
+                            foreach (var m in list) m.ItemIndex = Remap(m.ItemIndex);
+                            result.TypeMismatches = list;
+                        }
+                        if (result.PlacementConflicts != null)
+                        {
+                            var list = result.PlacementConflicts.ToList();
+                            foreach (var c in list) c.ItemIndex = Remap(c.ItemIndex);
+                            result.PlacementConflicts = list;
+                        }
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -265,6 +333,26 @@ namespace Cognite.Extractor.Utils.Unstable
 
         private sealed class Stats
         {
+            private readonly List<CdfWriterRejectedItem> _removed;
+
+            public Stats(List<CdfWriterRejectedItem> removed)
+            {
+                _removed = removed;
+            }
+
+            public void Remove((string Task, string Resource, string Operation) at, int index, string? externalId, string reason)
+            {
+                _removed.Add(new CdfWriterRejectedItem
+                {
+                    TaskId = at.Task,
+                    Resource = at.Resource,
+                    Operation = at.Operation,
+                    ItemIndex = index,
+                    ExternalId = externalId,
+                    Reason = reason,
+                });
+            }
+
             public int BadIds;
             public string? FirstBadId;
             public int DroppedPoints;
@@ -300,7 +388,12 @@ namespace Cognite.Extractor.Utils.Unstable
         }
 
         // from gets the position in the input of every item that is kept.
-        private static List<T>? FilterIds<T>(IEnumerable<T>? items, Func<T, string?> id, Stats stats, out List<int>? from)
+        private static List<T>? FilterIds<T>(
+            IEnumerable<T>? items,
+            Func<T, string?> id,
+            Stats stats,
+            (string Task, string Resource, string Operation) at,
+            out List<int>? from)
         {
             from = null;
             if (items == null) return null;
@@ -319,6 +412,8 @@ namespace Cognite.Extractor.Utils.Unstable
                 {
                     stats.BadIds++;
                     stats.FirstBadId ??= externalId;
+                    stats.Remove(at, position, externalId,
+                        $"External id is longer than {Sanitation.ExternalIdMax} characters or {Sanitation.ExternalIdMaxBytes} bytes");
                 }
                 position++;
             }
@@ -330,13 +425,14 @@ namespace Cognite.Extractor.Utils.Unstable
             bool clean,
             double? nanReplacement,
             Stats stats,
+            (string Task, string Resource, string Operation) at,
             out List<int>? from)
         {
             from = null;
             if (items == null) return null;
             var result = new List<CdfWriterDatapointsItem>();
             from = new List<int>();
-            var valid = FilterIds(items, i => i.ExternalId, stats, out var validFrom) ?? new List<CdfWriterDatapointsItem>();
+            var valid = FilterIds(items, i => i.ExternalId, stats, at, out var validFrom) ?? new List<CdfWriterDatapointsItem>();
             for (int n = 0; n < valid.Count; n++)
             {
                 var item = valid[n];
@@ -353,7 +449,11 @@ namespace Cognite.Extractor.Utils.Unstable
                     if (!ReferenceEquals(cleaned, point)) stats.ChangedPoints++;
                     points.Add((CdfWriterDatapoint)cleaned);
                 }
-                if (points.Count == 0) continue;
+                if (points.Count == 0)
+                {
+                    stats.Remove(at, validFrom![n], item.ExternalId, "None of the data points could be sent to CDF");
+                    continue;
+                }
                 result.Add(new CdfWriterDatapointsItem { ExternalId = item.ExternalId, Type = item.Type, Datapoints = points });
                 from.Add(validFrom![n]);
             }
@@ -406,6 +506,12 @@ namespace Cognite.Extractor.Utils.Unstable
                     {
                         long? number = null;
                         if (value is MultiValue.Long l) number = l.Value;
+                        else if (value is MultiValue.Double dbl && dbl.Value == Math.Floor(dbl.Value)
+                            && dbl.Value >= CogniteUtils.StateSetMin && dbl.Value <= CogniteUtils.StateSetMax)
+                        {
+                            // A whole number is a valid state, like the data point sanitation accepts it.
+                            number = (long)dbl.Value;
+                        }
                         else if (!missing) return null;
 
                         var text = point.StringValue;
@@ -418,7 +524,9 @@ namespace Cognite.Extractor.Utils.Unstable
                         // Unconditional, like in the data point sanitation, since the number must fit the wire format.
                         if (number.HasValue && (number < CogniteUtils.StateSetMin || number > CogniteUtils.StateSetMax)) return null;
                         if (!bad && !number.HasValue && text == null) return null;
-                        return text == point.StringValue ? point : With(point, value, text);
+                        return text == point.StringValue && !(value is MultiValue.Double)
+                            ? point
+                            : With(point, number.HasValue ? MultiValue.Create(number.Value) : value, text);
                     }
                 default:
                     return point;

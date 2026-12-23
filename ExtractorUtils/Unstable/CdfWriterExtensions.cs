@@ -91,7 +91,8 @@ namespace Cognite.Extractor.Utils.Unstable
         /// removed unless this is <c>None</c>, they are never truncated. Time series properties in upserts are not
         /// checked, since their shape is decided by the mapping.</param>
         /// <param name="nanReplacement">Replacement for NaN in numeric data points, which are otherwise removed.</param>
-        /// <returns>The result of each CDF call made by the CDF writer, and the items it rejected. When validation of
+        /// <returns>The result of each CDF call made by the CDF writer, and the items that were not sent, either
+        /// removed by the sanitation or rejected by the CDF writer, see <see cref="CdfWriterPushResponse.Rejected"/>. When validation of
         /// the payload fails with a 422 that lists the invalid items, those are removed and the rest is sent again,
         /// so one bad item does not fail the others.</returns>
         /// <exception cref="ResponseException">If the request is rejected or fails in a way that is not about
@@ -115,8 +116,8 @@ namespace Cognite.Extractor.Utils.Unstable
             ValidatePayload(tasks);
 
             logger ??= NullLogger.Instance;
-            tasks = CdfWriterSanitation.Sanitize(tasks, sanitation, nanReplacement, logger, out var map);
             var rejected = new List<CdfWriterRejectedItem>();
+            tasks = CdfWriterSanitation.Sanitize(tasks, sanitation, nanReplacement, logger, rejected, out var map);
             retries ??= new RetryUtilConfig { UseJitter = true, MaxDelay = "5s" };
 
             // Validation lists every invalid item and forwards nothing, so one round removes them all. The limit only
@@ -151,6 +152,7 @@ namespace Cognite.Extractor.Utils.Unstable
                         },
                         logger,
                         token).ConfigureAwait(false);
+                    CdfWriterSanitation.RemapResultIndexes(response, map);
                     return new CdfWriterPushResponse(response, rejected);
                 }
                 catch (ResponseException rex) when (rex.Code == 422 && round < MaxValidationRounds
@@ -167,8 +169,8 @@ namespace Cognite.Extractor.Utils.Unstable
         private const int MaxValidationRounds = 3;
 
         /// <summary>
-        /// An item that the CDF writer rejected when it validated the payload. It was left out of the request, and
-        /// the rest was sent.
+        /// An item that was left out of the request, either by the sanitation or because the CDF writer rejected it
+        /// when it validated the payload. The rest was sent.
         /// </summary>
         public sealed class CdfWriterRejectedItem
         {
@@ -182,7 +184,7 @@ namespace Cognite.Extractor.Utils.Unstable
             public int ItemIndex { get; set; }
             /// <summary>External ID of the item.</summary>
             public string? ExternalId { get; set; }
-            /// <summary>Why the CDF writer rejected the item.</summary>
+            /// <summary>Why the item was left out.</summary>
             public string? Reason { get; set; }
         }
 
@@ -192,7 +194,7 @@ namespace Cognite.Extractor.Utils.Unstable
         public sealed class CdfWriterPushResponse : CdfWriterPayloadResponse
         {
             /// <summary>
-            /// Items that failed validation, with positions in the items passed to <see cref="PushCdfWriterPayload"/>.
+            /// Items that were not sent, because they failed sanitation or validation, with positions in the items passed to <see cref="PushCdfWriterPayload"/>.
             /// They were not sent. Empty if every item was accepted.
             /// </summary>
             public IReadOnlyList<CdfWriterRejectedItem> Rejected { get; }
