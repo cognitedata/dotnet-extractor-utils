@@ -419,6 +419,26 @@ version: 1
         }
 
         [Fact]
+        public static void TestDefaultFilterTypeInspectorDelegatesParsing()
+        {
+            var inner = new Moq.Mock<YamlDotNet.Serialization.ITypeInspector>(Moq.MockBehavior.Strict);
+            inner.Setup(inspector => inspector.HasParseMethod(typeof(int))).Returns(true);
+            inner.Setup(inspector => inspector.HasParseMethod(typeof(string))).Returns(false);
+            inner.Setup(inspector => inspector.Parse("42", typeof(int))).Returns(42);
+            inner.Setup(inspector => inspector.Parse("null", typeof(string))).Returns((object)null);
+
+            var inspectorType = typeof(YamlConfigBuilder).Assembly.GetType("Cognite.Extractor.Configuration.DefaultFilterTypeInspector", true);
+            var inspector = (YamlDotNet.Serialization.ITypeInspector)Activator.CreateInstance(
+                inspectorType, inner.Object, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+                Array.Empty<YamlDotNet.Serialization.IYamlTypeConverter>(), false);
+
+            Assert.True(inspector.HasParseMethod(typeof(int)));
+            Assert.False(inspector.HasParseMethod(typeof(string)));
+            Assert.Equal(42, inspector.Parse("42", typeof(int)));
+            Assert.Null(inspector.Parse("null", typeof(string)));
+        }
+
+        [Fact]
         public static void TestEnumConversion()
         {
             Assert.Equal(TestEnum.Foo, ConfigurationUtils.ReadString<TestEnum>("not-foo-at-all"));

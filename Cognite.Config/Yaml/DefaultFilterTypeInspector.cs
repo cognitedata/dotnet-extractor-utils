@@ -65,6 +65,16 @@ namespace Cognite.Extractor.Configuration
             return _innerTypeDescriptor.GetEnumValue(enumValue);
         }
 
+        public override bool HasParseMethod(Type type)
+        {
+            return _innerTypeDescriptor.HasParseMethod(type);
+        }
+
+        public override object? Parse(string value, Type expectedType)
+        {
+            return _innerTypeDescriptor.Parse(value, expectedType);
+        }
+
         /// <inheritdoc />
         public override IEnumerable<IPropertyDescriptor> GetProperties(Type type, object? container)
         {
