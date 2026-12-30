@@ -267,6 +267,8 @@ cdf-writer:
             public string? LastBody { get; private set; }
             public int Calls { get; private set; }
             public string? Body { get; set; }
+            /// <summary>Bodies to answer the next calls with, in order, before falling back to <see cref="Body"/>.</summary>
+            public Queue<string> Bodies { get; } = new Queue<string>();
 
             public async Task<HttpResponseMessage> Send(HttpRequestMessage message, CancellationToken token)
             {
@@ -282,6 +284,7 @@ cdf-writer:
                 Calls++;
                 LastUrl = uri;
                 LastBody = await message.Content!.ReadAsStringAsync(token);
+                if (Bodies.Count > 0) Body = Bodies.Dequeue();
                 var responseBody = Body ?? (Status == HttpStatusCode.OK
                     ? "{\"integrationId\":\"my-integration\",\"version\":3}"
                     : "{\"error\":{\"code\":" + (int)Status + ",\"message\":\"test failure\"}}");
@@ -445,6 +448,79 @@ cdf-writer:
             Assert.Equal("CogniteTimeseries", failure.Resource);
             Assert.Equal("upsert", failure.Operation);
             Assert.Equal(409, failure.Result.Status);
+        }
+
+        private static string PayloadResult(int status)
+        {
+            return @"{""data"":[{""taskId"":""t"",""resources"":{""CogniteTimeseries"":{""delete"":{""status"":" + status + "}}}}]}";
+        }
+
+        // Four attempts, that is the first call and three retries.
+        private static readonly RetryUtilConfig _fastRetries =
+            new RetryUtilConfig { MaxTries = 4, InitialDelay = "1ms", MaxDelay = "10ms" };
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadRetriesRetryableFailures()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Bodies.Enqueue(PayloadResult(503));
+            server.Bodies.Enqueue(PayloadResult(429));
+            server.Bodies.Enqueue(PayloadResult(200));
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, _fastRetries);
+
+            Assert.Equal(3, server.Calls);
+            Assert.Empty(response.GetFailures());
+        }
+
+        [Fact]
+        public async Task TestPushCdfWriterPayloadReturnsFailuresWhenRetriesRunOut()
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(503);
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, _fastRetries);
+
+            // The first call and three retries.
+            Assert.Equal(4, server.Calls);
+            Assert.Equal(503, Assert.Single(response.GetFailures()).Result.Status);
+        }
+
+        [Theory]
+        [InlineData(400)]
+        [InlineData(401)]
+        [InlineData(404)]
+        [InlineData(409)]
+        public async Task TestPushCdfWriterPayloadDoesNotRetryOtherFailures(int status)
+        {
+            var (provider, destination, server) = GetDestination();
+            using var p = provider;
+            server.Body = PayloadResult(status);
+
+            var response = await destination.PushCdfWriterPayload(
+                "my-integration", 3, new[] { TaskWithDelete("t") }, CancellationToken.None, _fastRetries);
+
+            Assert.Equal(1, server.Calls);
+            Assert.Equal(status, Assert.Single(response.GetFailures()).Result.Status);
+        }
+
+        [Theory]
+        [InlineData(408, true)]
+        [InlineData(429, true)]
+        [InlineData(500, true)]
+        [InlineData(503, true)]
+        [InlineData(400, false)]
+        [InlineData(403, false)]
+        [InlineData(409, false)]
+        [InlineData(200, false)]
+        [InlineData(null, false)]
+        public void TestIsRetryableStatus(int? status, bool expected)
+        {
+            Assert.Equal(expected, CdfWriterExtensions.IsRetryableStatus(status));
         }
 
         [Fact]
