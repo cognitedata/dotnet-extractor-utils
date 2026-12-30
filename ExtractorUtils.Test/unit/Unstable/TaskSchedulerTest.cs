@@ -790,8 +790,8 @@ namespace ExtractorUtils.Test.unit.Unstable
             Assert.Empty(sink.TaskStart);
             Assert.Empty(sink.TaskEnd);
 
-            await Task.Delay(1050); // Ensure some time has passed
-
+            // Wait for Task1 to run rather than relying on a fixed delay, which is flaky on loaded CI machines.
+            await TestUtils.WaitForCondition(() => sink.TaskEnd.Count >= 1, 5);
 
             // Task1 should have run, Task2 should not
             Assert.Equal(1, task1RunCount);
@@ -799,8 +799,7 @@ namespace ExtractorUtils.Test.unit.Unstable
             Assert.Single(sink.TaskEnd);
             Assert.Equal("FutureTask1", sink.TaskEnd[0].Item1);
 
-            await Task.Delay(1000); // Ensure some time has passed
-            await Task.Delay(50);
+            await TestUtils.WaitForCondition(() => sink.TaskEnd.Count >= 3, 5);
 
             // Both tasks should have run now
             Assert.Equal(2, task1RunCount);
@@ -810,6 +809,17 @@ namespace ExtractorUtils.Test.unit.Unstable
 
             source.Cancel();
             await running;
+        }
+
+        [Theory]
+        [InlineData(TaskType.batch, true)]
+        [InlineData(TaskType.continuous, true)]
+        [InlineData((TaskType)99, false)]
+        public void TestTaskMetadataActionDefaultDependsOnTaskType(TaskType type, bool expected)
+        {
+            Assert.Equal(expected, new TaskMetadata(type).Action);
+            Assert.True(new TaskMetadata(type) { Action = true }.Action);
+            Assert.False(new TaskMetadata(type) { Action = false }.Action);
         }
     }
 

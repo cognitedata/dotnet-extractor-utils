@@ -40,8 +40,8 @@ namespace Cognite.Extensions.DataModels.CogniteExtractorExtensions
         {
             return BetaResourceExtensions.GetOrCreateAsync(
                 TimeSeriesResource.View,
-                (ids, tok) => timeSeries.RetrieveAsync<T>(ids, tok),
-                (items, tok) => timeSeries.UpsertAsync(items, null, tok),
+                (ids, tok) => timeSeries.RetrieveAsync<T>(ids, TimeSeriesResource.View, tok),
+                (items, tok) => timeSeries.UpsertAsync(items, TimeSeriesResource.View, null, tok),
                 CoreTSSanitation.CleanTimeSeriesRequest,
                 instanceIds, buildTimeSeries, options, token);
         }
@@ -68,8 +68,8 @@ namespace Cognite.Extensions.DataModels.CogniteExtractorExtensions
             if (options == null) throw new ArgumentNullException(nameof(options));
             return BetaResourceExtensions.GetOrCreateAsync(
                 TimeSeriesResource.View,
-                (ids, tok) => timeSeries.RetrieveAsync<T>(ids, tok),
-                (items, tok) => timeSeries.UpsertAsync(items, null, tok),
+                (ids, tok) => timeSeries.RetrieveAsync<T>(ids, TimeSeriesResource.View, tok),
+                (items, tok) => timeSeries.UpsertAsync(items, TimeSeriesResource.View, null, tok),
                 CoreTSSanitation.CleanTimeSeriesRequest,
                 instanceIds, buildTimeSeries, options, token);
         }
@@ -94,7 +94,7 @@ namespace Cognite.Extensions.DataModels.CogniteExtractorExtensions
             if (options == null) throw new ArgumentNullException(nameof(options));
             return BetaResourceExtensions.EnsureExistsAsync(
                 TimeSeriesResource.View,
-                (items, tok) => timeSeries.UpsertAsync(items, null, tok),
+                (items, tok) => timeSeries.UpsertAsync(items, TimeSeriesResource.View, null, tok),
                 CoreTSSanitation.CleanTimeSeriesRequest,
                 timeSeriesToEnsure, options, token);
         }
@@ -117,7 +117,7 @@ namespace Cognite.Extensions.DataModels.CogniteExtractorExtensions
         {
             return BetaResourceExtensions.GetByIdsIgnoreErrors(
                 TimeSeriesResource.View,
-                (chunkIds, tok) => timeSeries.RetrieveAsync<T>(chunkIds, tok),
+                (chunkIds, tok) => timeSeries.RetrieveAsync<T>(chunkIds, TimeSeriesResource.View, tok),
                 ids, chunkSize, throttleSize, token);
         }
 
@@ -140,7 +140,7 @@ namespace Cognite.Extensions.DataModels.CogniteExtractorExtensions
             if (options == null) throw new ArgumentNullException(nameof(options));
             return BetaResourceExtensions.UpsertAsync(
                 TimeSeriesResource.View,
-                (chunkItems, tok) => resource.UpsertAsync(chunkItems, null, tok),
+                (chunkItems, tok) => resource.UpsertAsync(chunkItems, TimeSeriesResource.View, null, tok),
                 CoreTSSanitation.CleanTimeSeriesRequest,
                 items, options, token);
         }

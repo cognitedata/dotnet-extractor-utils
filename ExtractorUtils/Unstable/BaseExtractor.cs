@@ -80,6 +80,13 @@ namespace Cognite.Extractor.Utils.Unstable
 
         private readonly string _integrationExternalId;
 
+        /// <summary>
+        /// The config revision the CDF writer returned from setup for this run, kept in memory for the lifetime of the
+        /// extractor. Null if the <c>cdf-writer</c> section is not configured, or until setup has completed at the end
+        /// of <see cref="Init"/>. Pass it as the version of every <see cref="CdfWriterExtensions.PushCdfWriterPayload"/>.
+        /// </summary>
+        public int? CdfWriterRevision { get; private set; }
+
         private object _lock = new object();
 
         private ManualResetEvent _triggerEvent = new ManualResetEvent(false);
@@ -102,7 +109,7 @@ namespace Cognite.Extractor.Utils.Unstable
         /// <param name="provider">Service provider used to build this</param>
         /// <param name="taskScheduler">Task scheduler.</param>
         /// <param name="sink">Sink for extractor task updates and errors.</param>
-        /// <param name="destination">Cognite destination.</param>
+        /// <param name="destination">Cognite destination. If null, the one registered in <paramref name="provider"/> is used, if any.</param>
         public BaseExtractor(
             ConfigWrapper<TConfig> config,
             IServiceProvider provider,
@@ -112,9 +119,10 @@ namespace Cognite.Extractor.Utils.Unstable
         )
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
+            if (provider == null) throw new ArgumentNullException(nameof(provider));
             Config = config.Config;
             ConfigRevision = config.Revision;
-            Destination = destination;
+            Destination = destination ?? provider.GetService<CogniteDestination>();
             Provider = provider;
             _sink = sink;
             TaskScheduler = taskScheduler;
@@ -279,6 +287,26 @@ namespace Cognite.Extractor.Utils.Unstable
             await InitTasks().ConfigureAwait(false);
             RegisterBuiltInActions();
             await InitActions().ConfigureAwait(false);
+            await SetupCdfWriter(token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Register the extractor identity, merge mode, mappings and bindings with the CDF writer when the <c>cdf-writer</c>
+        /// section is present. Runs at the end of init, so the config is in place before the first check-in.
+        /// </summary>
+        private async Task SetupCdfWriter(CancellationToken token)
+        {
+            var config = Provider.GetService<CdfWriterConfig>();
+            if (config == null) return;
+
+            var error = CdfWriterConfig.Validate(config);
+            if (error != null) throw new ConfigurationException(error);
+
+            if (Destination == null) throw new ConfigurationException("cdf-writer requires a CDF destination");
+
+            var result = await Destination.SetupCdfWriter(_integrationExternalId, GetExtractorVersion(), config, token).ConfigureAwait(false);
+            if (result != null) CdfWriterRevision = result.Version;
+            _logger.LogInformation("Registered cdf-writer config revision {Version} for integration {Integration}", result?.Version, _integrationExternalId);
         }
 
         /// <summary>

@@ -43,6 +43,9 @@ namespace ExtractorUtils.Test.Unit.Unstable
             Sink = sink;
         }
 
+        public CogniteDestination DestinationPub => Destination;
+        public IServiceProvider ProviderPub => Provider;
+
         public void AddMonitoredTaskPub(Func<CancellationToken, Task> task, SchedulerTaskResult staticResult, string name)
         {
             AddMonitoredTask(task, staticResult, name);
@@ -88,7 +91,7 @@ namespace ExtractorUtils.Test.Unit.Unstable
             _output = output;
         }
 
-        private (DummyExtractor, DummySink) CreateExtractor(int? revision = null)
+        private (DummyExtractor, DummySink) CreateExtractor(int? revision = null, bool withDestination = false, CdfWriterConfig cdfWriterConfig = null)
         {
             var sink = new DummySink();
             var services = new ServiceCollection();
@@ -97,8 +100,87 @@ namespace ExtractorUtils.Test.Unit.Unstable
             services.AddTestLogging(_output);
             services.AddTransient<ExtractorTaskScheduler>();
             services.AddTransient<DummyExtractor>();
+            if (cdfWriterConfig != null) services.AddSingleton(cdfWriterConfig);
+            if (withDestination) services.AddTestCogniteDestination();
             var provider = services.BuildServiceProvider();
             return (provider.GetRequiredService<DummyExtractor>(), sink);
+        }
+
+        private static CdfWriterConfig ValidCdfWriterConfig() => new CdfWriterConfig
+        {
+            Mappings = new List<CdfWriterMappingConfig>
+            {
+                new CdfWriterMappingConfig
+                {
+                    ExternalId = "m1",
+                    Name = "M1",
+                    Kind = CdfWriterConfig.KindSpaceRouting,
+                    Resources = new Dictionary<string, CdfWriterResourceConfig>
+                    {
+                        ["CogniteTimeseries"] = new CdfWriterResourceConfig { Parameters = new SpaceRoutingParametersConfig { Default = "sp" } },
+                    },
+                },
+            },
+            Bindings = new List<CdfWriterBindingConfig>
+            {
+                new CdfWriterBindingConfig { MappingId = "m1", TaskGroupId = "group" },
+            },
+        };
+
+        [Fact]
+        public async Task TestCdfWriterAbsentSkipsSetup()
+        {
+            // No cdf-writer section and no destination: init must not try to call CDF.
+            var (ext, _) = CreateExtractor();
+
+            await ext.Init(CancellationToken.None);
+        }
+
+        [Fact]
+        public async Task TestCdfWriterValidatesConfigBeforeSetup()
+        {
+            // Invalid cdf-writer section: rejected at init, before any call to CDF.
+            var (ext, _) = CreateExtractor(cdfWriterConfig: new CdfWriterConfig());
+
+            var ex = await Assert.ThrowsAsync<ConfigurationException>(() => ext.Init(CancellationToken.None));
+            Assert.Contains("cdf-writer.mappings", ex.Message);
+        }
+
+        [Fact]
+        public async Task TestCdfWriterRequiresDestination()
+        {
+            // Valid config, but no CDF destination to register it with.
+            var (ext, _) = CreateExtractor(cdfWriterConfig: ValidCdfWriterConfig());
+
+            var ex = await Assert.ThrowsAsync<ConfigurationException>(() => ext.Init(CancellationToken.None));
+            Assert.Contains("requires a CDF destination", ex.Message);
+        }
+
+        [Fact]
+        public void TestDestinationDefaultsToRegisteredDestination()
+        {
+            var (ext, _) = CreateExtractor(withDestination: true);
+
+            Assert.NotNull(ext.DestinationPub);
+        }
+
+        [Fact]
+        public void TestExplicitDestinationTakesPrecedenceOverRegistered()
+        {
+            var (registered, sink) = CreateExtractor(withDestination: true);
+            var provider = registered.ProviderPub;
+            var explicitDestination = provider.GetRequiredService<CogniteDestination>();
+            // Transient registration, so this is a different instance from what the fallback would resolve.
+            Assert.NotSame(explicitDestination, registered.DestinationPub);
+
+            var ext = new DummyExtractor(
+                provider.GetRequiredService<ConfigWrapper<DummyConfig>>(),
+                provider,
+                provider.GetRequiredService<ExtractorTaskScheduler>(),
+                sink,
+                explicitDestination);
+
+            Assert.Same(explicitDestination, ext.DestinationPub);
         }
 
         [Fact]
@@ -275,11 +357,11 @@ namespace ExtractorUtils.Test.Unit.Unstable
                     taskCompletedEvent.Set();
                     return null;
                 });
-                actionableTask.Metadata.Action = true;
                 sched.AddScheduledTask(actionableTask, true);
 
-                // A non-actionable task must not get auto-generated Start/Stop actions.
+                // Tasks are actionable by default; one that opts out gets no Start/Stop actions.
                 var plainTask = new RunQuickTask("PlainTask", (_, tok) => Task.FromResult<TaskUpdatePayload>(null));
+                plainTask.Metadata.Action = false;
                 sched.AddScheduledTask(plainTask, false);
             };
             ext.InitActionsAction = (e) =>

@@ -277,9 +277,12 @@ namespace Cognite.Extractor.Utils.Unstable.Runtime
                     typeof(HighAvailabilityConfig),
                     typeof(MetricsConfig),
                     typeof(StateStoreConfig),
+                    typeof(CdfWriterConfig),
                 })
                 .Distinct().ToArray();
             services.AddConfig(config.Config, configTypes);
+            // Needed to build CogniteDestination (e.g. for fetch_logs), even if the extractor config doesn't contain it.
+            services.TryAddSingleton(new BaseCogniteConfig());
             services.AddConfig(_connectionConfig, typeof(ConnectionConfig));
             services.AddSingleton(config);
             services.AddSingleton<ExtractorTaskScheduler>();
